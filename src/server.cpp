@@ -4,6 +4,7 @@
 //   POST /v1/image-to-rig[?wait=1]   multipart: "request" (JSON, optional) + "image", or the image as the body -> job
 //        The model also follows the contract in game_asset.hpp, whose manifest is the job's metadata.game_asset.
 //   GET  /v1/jobs/ID, /v1/jobs/ID/result, /v1/jobs/ID/lod/1, /v1/jobs/ID/lod/2
+//   GET  /v1/jobs/ID/cutout          the image without its background, if the job removed it
 //   GET  /v1/metrics
 // and also
 //   POST /v1/generate                same input -> the .glb itself
@@ -15,6 +16,7 @@
 //   rig (true: a skeleton and skinning weights), rig_seed,
 //   animations ({"walk": "An object walks forward."}: clips of two seconds, by name; they turn rig on).
 //   texture (false: only the shape, no colours or unwrap),
+//   remove_background (true: matting even if the image has transparency),
 //   matting ("rmbg" or "ben3", whichever --matte files were passed; the first one is the default).
 // An image without transparency has its background removed first; naming a matting model does that to any image. What needs a
 // network that was not passed is refused. Only the networks a job uses are loaded.
@@ -123,6 +125,7 @@ public:
             if (j->kind == Job::Kind::Matte) return r;
             r["output_bytes"] = j->glb[0].size();
             r["result_url"] = base + "/result";
+            if (!j->png.empty()) r["cutout_url"] = base + "/cutout";
             r["lod_result_urls"] = json::array();
             for (size_t i = 1; i < j->glb.size(); i++) r["lod_result_urls"].push_back(base + "/lod/" + std::to_string(i));
             r["metadata"] = { {"generator", "flito.cpp"}, {"seconds", j->report.seconds}, {"faces", j->report.faces[0]}, {"steps", j->options.steps},
@@ -226,6 +229,7 @@ private:
                 std::vector<Gltf> made = image_to_model(used, meter_, image, j->options, &r);
                 if (j->game_asset) manifest = make_game_assets(made, j->options.rig ? &r.skeleton : nullptr);
                 for (Gltf & g : made) glb.push_back(glb_bytes(g));
+                if (r.matted) png = encode_png(r.cutout);
                 r.cutout = {};
             }
         }
@@ -334,10 +338,11 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
     o.texture.normals = field(r, "normal_map", o.texture.normals);
     o.texture.photo = mode != "generated"; // the model makes a real back, so there is nothing to mirror
     j->matting = field<std::string>(r, "matting", "");
-    o.cut_again = !j->matting.empty();
+    o.cut_again = !j->matting.empty() || field(r, "remove_background", false);
     if (j->matting.empty() && !s.mattes.empty()) j->matting = s.mattes[0].first;
     const auto names = s.matte_names();
-    if (o.cut_again && std::find(names.begin(), names.end(), j->matting) == names.end()) throw BadRequest("this server has no matting model called " + j->matting);
+    if (o.cut_again && s.mattes.empty()) throw BadRequest("this server was started without --matte");
+    if (!field<std::string>(r, "matting", "").empty() && std::find(names.begin(), names.end(), j->matting) == names.end()) throw BadRequest("this server has no matting model called " + j->matting);
     o.rig = field(r, "rig", false);
     o.rig_seed = field<uint64_t>(r, "rig_seed", o.seed);
     o.motion.seed = o.seed;
@@ -446,6 +451,11 @@ int main(int argc, char ** argv) try {
         s.wait(j);
         if (j->status == "completed") p.set_content((const char *) j->png.data(), j->png.size(), "image/png");
         else send(p, 500, s.describe(j));
+    });
+    http.Get(R"(/v1/jobs/([0-9a-f]{32})/cutout)", [&](const httplib::Request & q, httplib::Response & p) {
+        const JobPtr j = s.find(q.matches[1]);
+        if (!j || !j->finished() || j->png.empty()) return send(p, 404, { {"error", "no_cutout"} });
+        p.set_content((const char *) j->png.data(), j->png.size(), "image/png");
     });
     for (const bool animate : { false, true })
         http.Post(animate ? "/v1/animate" : "/v1/rig", [&, animate](const httplib::Request & q, httplib::Response & p) {
