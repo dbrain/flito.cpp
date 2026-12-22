@@ -11,14 +11,16 @@ struct LowPoly {
     std::vector<std::array<float, 4>> tangent;  // glTF convention, w = handedness
     std::vector<std::array<float, 2>> uv;       // [0, 1], v down
     std::vector<std::array<int32_t, 3>> faces;
+    std::vector<int32_t> of;                    // which vertex of the simplified mesh each one is
     size_t vertices = 0;                        // before splitting
     size_t open_edges = 0;                      // of the simplified mesh, 0 when it stayed closed
     int charts = 0;
     float atlas_used = 0;                       // share of the texture that ends up on the model
 };
 
-// Simplifies to about 'faces' triangles and unwraps for a square atlas of 'atlas' texels.
-LowPoly make_low_poly(const Mesh & mesh, int faces, int atlas);
+Mesh simplify(const Mesh & mesh, int faces); // to about that many triangles
+LowPoly unwrap(const Mesh & simplified, int atlas); // for a square atlas of 'atlas' texels
+LowPoly unwrapped(const Mesh & simplified);         // no texture coordinates, for a model that gets no textures
 
 struct TextureOptions {
     int  atlas = 2048;
@@ -46,8 +48,6 @@ struct Animation {
     std::vector<std::array<float, 3>> root;     // [frames], where the root is
     std::vector<std::array<float, 4>> rotation; // [frames][joints], x y z w
 };
-struct Skin { std::vector<std::array<uint16_t, 4>> joints; std::vector<std::array<float, 4>> weights; }; // per vertex of a LowPoly, heaviest first
+struct Skin { std::vector<std::array<uint16_t, 4>> joints; std::vector<std::array<float, 4>> weights; }; // per vertex, heaviest first
 
-std::vector<uint8_t> model_glb(const LowPoly & low, const Textures & textures, const Skeleton * skeleton = nullptr, const Skin * skin = nullptr,
-                               const std::vector<Animation> & animations = {});
 void write_file(const std::string & path, const std::vector<uint8_t> & bytes);

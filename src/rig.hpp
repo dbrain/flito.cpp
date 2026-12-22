@@ -13,8 +13,15 @@ struct RigResult {
     std::vector<float> tokens;                // [joints + 1][dim], only if asked for
 };
 // cloud: 1024 surface points, from which the skeleton is made. vertices: the points that get skinning weights, in random order.
-// Skeleton from the first model, skinning weights for all of them.
-struct Rigged { Skeleton skeleton; std::vector<Skin> skins; };
-Rigged rig_models(const Weights & file, const std::vector<LowPoly> & models, uint64_t seed);
+struct Welded;
+struct Rig { // what the network makes of a model
+    Skeleton skeleton;
+    std::shared_ptr<const Welded> model;
+    std::vector<int> scored;   // some of the model's vertices
+    std::vector<float> scores; // [scored][joints]
+};
+Rig make_rig(const Weights & file, const Mesh & model, uint64_t seed);
+// The rest needs no GPU: skinning weights for the vertices of that model, or of others of the same shape.
+std::vector<Skin> make_skins(const Rig & rig, const std::vector<const Mesh *> & models);
 
 RigResult run_rig(const Weights & file, const RigCloud & cloud, const RigCloud & vertices, const RigNoise & noise, bool keep_tokens = false);

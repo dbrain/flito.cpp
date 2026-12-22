@@ -2,6 +2,7 @@
 #include "motion.hpp"
 #include "rig.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <map>
 #include <numeric>
@@ -20,16 +21,15 @@ static V3 turn(const V3 & p) { return { p[0], -p[1], -p[2] }; }
 // spreading the scores along the surface does.
 static constexpr size_t SCORED = 4096;
 
-namespace {
 struct Welded { // a model without its texture seams
     std::vector<V3> points, normals;
     std::vector<std::array<int, 3>> faces;
     std::vector<int> of;             // welded vertex of each model vertex
     std::vector<int> first, next;    // neighbours of i: next[first[i] .. first[i + 1])
-    explicit Welded(const LowPoly & m) {
+    explicit Welded(const Mesh & m) {
         std::map<V3, int> seen;
-        of.reserve(m.position.size());
-        for (const V3 & p : m.position) {
+        of.reserve(m.vertices.size());
+        for (const V3 & p : m.vertices) {
             const auto [i, is_new] = seen.try_emplace(p, (int) points.size());
             if (is_new) points.push_back(turn(p));
             of.push_back(i->second);
@@ -58,6 +58,7 @@ struct Welded { // a model without its texture seams
     }
 };
 
+namespace {
 RigCloud sample_surface(const Welded & m, std::mt19937_64 & rng) { // evenly spread, like trimesh's sample_surface_even
     std::vector<double> area;
     double total = 0;
@@ -288,9 +289,11 @@ static void four_best(const float * w, int joints, std::array<uint16_t, 4> & at,
     for (float & v : weight) v /= sum;
 }
 
-Rigged rig_models(const Weights & file, const std::vector<LowPoly> & models, uint64_t seed) {
+Rig make_rig(const Weights & file, const Mesh & model, uint64_t seed) {
     std::mt19937_64 rng(seed);
-    const Welded m(models.at(0));
+    Rig r;
+    r.model = std::make_shared<const Welded>(model);
+    const Welded & m = *r.model;
     RigCloud cloud = sample_surface(m, rng), vertices;
     V3 lo = cloud.points[0], hi = lo, centre;
     for (const V3 & p : cloud.points) for (int a = 0; a < 3; a++) { lo[a] = std::min(lo[a], p[a]); hi[a] = std::max(hi[a], p[a]); }
@@ -298,29 +301,32 @@ Rigged rig_models(const Weights & file, const std::vector<LowPoly> & models, uin
     for (int a = 0; a < 3; a++) { centre[a] = (lo[a] + hi[a]) / 2; scale = std::max(scale, (hi[a] - lo[a]) / 2); }
     auto box = [&](V3 p) { for (int a = 0; a < 3; a++) p[a] = (p[a] - centre[a]) / scale; return p; };
     for (V3 & p : cloud.points) p = box(p);
-    std::vector<int> scored(m.points.size());
-    std::iota(scored.begin(), scored.end(), 0);
-    std::shuffle(scored.begin(), scored.end(), rng);
-    if (scored.size() > SCORED) scored.resize(SCORED);
-    for (int i : scored) { vertices.points.push_back(box(m.points[i])); vertices.normals.push_back(m.normals[i]); }
-    const RigResult net = run_rig(file, cloud, vertices, RigNoise(rng()));
+    r.scored.resize(m.points.size());
+    std::iota(r.scored.begin(), r.scored.end(), 0);
+    std::shuffle(r.scored.begin(), r.scored.end(), rng);
+    if (r.scored.size() > SCORED) r.scored.resize(SCORED);
+    for (int i : r.scored) { vertices.points.push_back(box(m.points[i])); vertices.normals.push_back(m.normals[i]); }
+    RigResult net = run_rig(file, cloud, vertices, RigNoise(rng()));
+    r.scores = std::move(net.logits);
+    r.skeleton.parents = std::move(net.parents);
+    for (V3 p : net.joints) { for (int a = 0; a < 3; a++) p[a] = p[a] * scale + centre[a]; r.skeleton.joints.push_back(turn(p)); }
+    return r;
+}
 
-    Rigged r;
-    const int joints = (int) net.joints.size();
-    r.skeleton.parents = net.parents;
+std::vector<Skin> make_skins(const Rig & rig, const std::vector<const Mesh *> & models) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const Welded & m = *rig.model;
+    const int joints = (int) rig.skeleton.joints.size();
     std::vector<V3> at;
-    for (V3 p : net.joints) { for (int a = 0; a < 3; a++) p[a] = p[a] * scale + centre[a]; at.push_back(p); r.skeleton.joints.push_back(turn(p)); }
-    const std::vector<float> w = make_weights(m, scored, net.logits, at, net.parents, label_joints(r.skeleton));
-    for (const LowPoly & l : models) {
-        Skin s;
-        s.joints.resize(l.position.size()); s.weights.resize(l.position.size());
-        if (&l == &models[0]) {
-            #pragma omp parallel for schedule(static)
-            for (size_t i = 0; i < l.position.size(); i++) four_best(&w[(size_t) m.of[i] * joints], joints, s.joints[i], s.weights[i]);
-        } else {
-            // A coarser model takes the weights of the nearest vertex on a surface that faces the same way
-            const Welded o(l);
-            std::vector<int> from(o.points.size());
+    for (const V3 & p : rig.skeleton.joints) at.push_back(turn(p));
+    const std::vector<float> w = make_weights(m, rig.scored, rig.scores, at, rig.skeleton.parents, label_joints(rig.skeleton));
+    std::vector<Skin> skins;
+    for (const Mesh * model : models) {
+        const Welded o(*model);
+        std::vector<int> from(o.points.size());
+        if (o.points == m.points) std::iota(from.begin(), from.end(), 0);
+        else {
+            // Another model takes the weights of the nearest vertex on a surface that faces the same way
             #pragma omp parallel for schedule(static)
             for (size_t i = 0; i < o.points.size(); i++) {
                 float best = 1e30f;
@@ -330,9 +336,13 @@ Rigged rig_models(const Weights & file, const std::vector<LowPoly> & models, uin
                     if (far < best && dot(o.normals[i], m.normals[k]) > 0.2f) { best = far; from[i] = (int) k; }
                 }
             }
-            for (size_t i = 0; i < l.position.size(); i++) four_best(&w[(size_t) from[o.of[i]] * joints], joints, s.joints[i], s.weights[i]);
         }
-        r.skins.push_back(std::move(s));
+        Skin s;
+        s.joints.resize(o.of.size()); s.weights.resize(o.of.size());
+        #pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < o.of.size(); i++) four_best(&w[(size_t) from[o.of[i]] * joints], joints, s.joints[i], s.weights[i]);
+        skins.push_back(std::move(s));
     }
-    return r;
+    if (getenv("FLITO_PROFILE")) printf("    skinning %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    return skins;
 }

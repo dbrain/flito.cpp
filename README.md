@@ -5,10 +5,13 @@ Plan and background: `/home/dbrain/handoffs/docker/flito/HANDOFF-flito-cpp-port.
 
 1. Matting, only if the image has no transparency or it is asked for: BEN3 (0.4 s, 0.40 GiB) or RMBG-2.0 (0.45 s, 0.43 GiB).
 2. Shape and colour (Apple's FLiTo): solid mesh -> 21k faces, unwrapped, 2048 px colour and normal maps: 4.4-4.6 s, 0.53 GiB.
-3. Optional skeleton and skinning weights (RigAnything): 0.35-0.65 s, 0.59 GiB, the peak of the whole run.
+3. Optional skeleton and skinning weights (RigAnything): 0.35-0.65 s, 0.58-0.62 GiB, the peak of the whole run.
 4. Optional animations from text prompts (UniMate), two seconds each: 0.3 s per clip, 0.33 GiB. Skeletons of 5 to 64 joints.
 
-Photo to model with four animations: 6.1-8 s on the 3060, depending on what else the machine does. Up to about 11.6 s seen
+Any step also runs alone: `/v1/matte`, `/v1/generate` with `"texture": false` for just the shape, `/v1/rig` and `/v1/animate` for any .glb,
+also one that was not made here (`--glb` on the command line). Only the networks a job uses are loaded.
+
+Photo to model with four animations: 6-8 s on the 3060, depending on what else the machine does. Up to about 11.6 s seen
 while an LLM was generating on the same card.
 
     git submodule update --init && git -C thirdparty/flash_attention submodule update --init csrc/cutlass
@@ -56,6 +59,10 @@ Notes:
 - `motion_net.cu` samples with Adams-Bashforth in 12 evaluations, closer to the adaptive solver than 24 of the midpoint rule.
   Finger chains are left out while animating, except one per hand.
 - `pipeline.cpp` is the whole job. The CPU simplifies (meshoptimizer) and unwraps (xatlas), both in pieces on all cores, while
-  the GPU decodes the splats; `texture.cu` then bakes. Its header explains how the photo is fitted and colours are matched.
+  the GPU decodes the splats and makes the skeleton, and spreads the skinning weights while the GPU makes the motion. The GPU never
+  waits for it, and two networks at once would only raise the peak. `texture.cu` bakes at the end. Its header explains how the photo is fitted and colours are matched.
+- `gltf.cpp` writes our models and adds skeletons and clips to any .glb. `game_asset.cpp` is Paperworld's contract, for `/v1/image-to-rig`.
+- `rig_mesh.cpp` moves parts that lie far outside the limb they were given to (hair along an arm, a cape behind a leg) to what
+  they hang from. `FLITO_KEEP_WEIGHTS=1` turns that off.
 - Custom CUDA lives in `src/*.cu`. `fill.cu` explains how hollow models are made solid.
 - Builds and runs happen in `flito-dev:builder`; the host has no cuBLAS.

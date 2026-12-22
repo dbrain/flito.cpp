@@ -1,0 +1,7 @@
+// The contract of Paperworld's generated models: one root node that centres the model, makes its largest side 1 m and turns it to
+// look along -z, and a manifest that says what is in the file and which bones are arms, legs, head and tail.
+#pragma once
+#include "gltf.hpp"
+
+// Changes the models (the first and its LODs, as image_to_model makes them) and returns the manifest. skeleton: null if not rigged.
+nlohmann::json make_game_assets(std::vector<Gltf> & models, const Skeleton * skeleton);

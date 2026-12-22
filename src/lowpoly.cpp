@@ -64,8 +64,11 @@ std::vector<unsigned> thinned(const Mesh & m, int faces) {
     return index;
 }
 
+} // namespace
+
 // Quadric simplification. Vertices move to the best place instead of staying on original ones. Keeps closed meshes closed.
 Mesh simplify(const Mesh & m, int faces) {
+    const auto t0 = std::chrono::steady_clock::now();
     Mesh out = m;
     std::vector<unsigned> index = thinned(m, faces);
     if (index.size() > (size_t) faces * 3) {
@@ -84,9 +87,12 @@ Mesh simplify(const Mesh & m, int faces) {
         }
         r.faces.push_back(f);
     }
+    if (r.faces.empty()) throw std::runtime_error("nothing left after simplifying");
+    if (getenv("FLITO_PROFILE")) printf("    low poly: simplify   %6.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return r;
 }
 
+namespace {
 std::vector<V3> vertex_normals(const Mesh & m) { // weighted by the angle at the vertex
     std::vector<V3> n(m.vertices.size(), V3 { 0, 0, 0 });
     for (auto & f : m.faces) {
@@ -149,7 +155,18 @@ std::vector<std::vector<int>> pieces(const Mesh & m, int n) {
 }
 } // namespace
 
-LowPoly make_low_poly(const Mesh & full, int faces, int atlas) {
+LowPoly unwrapped(const Mesh & m) {
+    LowPoly r;
+    r.position = m.vertices; r.faces = m.faces;
+    r.normal = vertex_normals(m);
+    r.of.resize(m.vertices.size());
+    for (size_t i = 0; i < r.of.size(); i++) r.of[i] = (int32_t) i;
+    r.vertices = m.vertices.size();
+    r.open_edges = open_edges(m);
+    return r;
+}
+
+LowPoly unwrap(const Mesh & m, int atlas) {
     const bool timed = getenv("FLITO_PROFILE");
     auto t0 = std::chrono::steady_clock::now();
     auto mark = [&](const char * what) {
@@ -157,9 +174,6 @@ LowPoly make_low_poly(const Mesh & full, int faces, int atlas) {
         if (timed) printf("    low poly: %-10s %6.1f ms\n", what, std::chrono::duration<double, std::milli>(t - t0).count());
         t0 = t;
     };
-    const Mesh m = simplify(full, faces);
-    mark("simplify");
-    if (m.faces.empty()) throw std::runtime_error("nothing left after simplifying");
     const std::vector<V3> normals = vertex_normals(m);
 
     // xatlas grows the charts of one mesh on one thread, so it gets the model in pieces: many cores, few extra seams.
@@ -207,6 +221,7 @@ LowPoly make_low_poly(const Mesh & full, int faces, int atlas) {
             const xatlas::Vertex & v = x.vertexArray[i];
             r.position.push_back(m.vertices[global[p][v.xref]]);
             r.normal.push_back(normals[global[p][v.xref]]);
+            r.of.push_back(global[p][v.xref]);
             r.uv.push_back({ v.uv[0] / side, v.uv[1] / side });
         }
         for (uint32_t i = 0; i < x.indexCount; i += 3)

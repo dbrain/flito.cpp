@@ -4,18 +4,49 @@
 #include "matte.hpp"
 #include "rig.hpp"
 #include <future>
+#include <map>
 
-std::vector<std::vector<uint8_t>> image_to_glb(const Models & models, VramMeter & meter, const Image & source, const PipelineOptions & o, PipelineReport * report) {
-    const Weights & file = *models.shape;
+namespace {
+using Clock = std::chrono::steady_clock;
+double since(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
+
+struct Stages { // each gives back the GPU memory it used
+    VramMeter & meter;
+    double peak = 0;
+    template <class F> void operator()(const char * name, F run) {
+        Stage s(meter, name);
+        run();
+        trim_gpu_pool();
+        peak = std::max(peak, meter.peak_gib());
+    }
+};
+void check_moves(const Models & models, const PipelineOptions & o, bool has_bones) {
     if (o.rig && !models.rig) throw std::runtime_error("no rig model loaded");
-    if (!o.animations.empty() && (!o.rig || !models.motion)) throw std::runtime_error("animations need a rig and a motion model");
+    if (!o.animations.empty() && !o.rig && !has_bones) throw std::runtime_error("animations need a rig");
+    if (!o.animations.empty() && !models.motion) throw std::runtime_error("no motion model loaded");
+}
+Mesh weld(const Mesh & m) { // vertices at the same place become one
+    std::map<std::array<float, 3>, int32_t> seen;
+    Mesh r;
+    std::vector<int32_t> to;
+    for (const auto & v : m.vertices) {
+        const auto [i, is_new] = seen.try_emplace(v, (int32_t) r.vertices.size());
+        if (is_new) r.vertices.push_back(v);
+        to.push_back(i->second);
+    }
+    for (const auto & f : m.faces) if (to[f[0]] != to[f[1]] && to[f[1]] != to[f[2]] && to[f[2]] != to[f[0]]) r.faces.push_back({ to[f[0]], to[f[1]], to[f[2]] });
+    return r;
+}
+} // namespace
+
+std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const Image & source, const PipelineOptions & o, PipelineReport * report) {
+    if (!models.shape) throw std::runtime_error("no shape model loaded");
+    const Weights & file = *models.shape;
+    check_moves(models, o, false);
     const bool matted = o.cut_again || is_opaque(source);
     if (matted && !models.matte) throw std::runtime_error("the background is still there and no matting model is loaded");
-    const auto t0 = std::chrono::steady_clock::now();
-    double peak = 0;
-    auto stage = [&](const char * name, auto run) {
-        { Stage s(meter, name); run(); trim_gpu_pool(); peak = std::max(peak, meter.peak_gib()); }
-    };
+    const auto t0 = Clock::now();
+    Stages stage { meter };
     // While one network computes, the next one's weights are uploaded, where that does not raise the peak.
     keep_gpu_pool();
     std::future<std::vector<float>> noise = std::async(std::launch::async, make_noise, o.seed);
@@ -30,11 +61,9 @@ std::vector<std::vector<uint8_t>> image_to_glb(const Models & models, VramMeter 
     SplatColors splats;
     Mesh mesh;
     FillReport fill;
-    std::vector<LowPoly> low;
     TextureReport tex;
-    std::vector<std::vector<uint8_t>> glb;
 
-    stage("photo", [&] { x = prepare_rgba(image); if (o.texture.photo) photo = prepare_photo(image); });
+    stage("photo", [&] { x = prepare_rgba(image); if (o.textured && o.texture.photo) photo = prepare_photo(image); });
     stage("encode", [&] { tokens = fast_encode(file, x, std::move(enc)); });
     stage("generate", [&] { x = fast_generate(file, std::move(tokens), noise.get(), o.steps); });
     for (float & v : x) v = v * file.f32("flito.latent_std") + file.f32("flito.latent_mean");
@@ -50,43 +79,98 @@ std::vector<std::vector<uint8_t>> image_to_glb(const Models & models, VramMeter 
         trim_gpu_pool(); // the two halves use arrays of other sizes
         mesh = flexicubes(feats, mesh_voxels, o.fill ? &fill : nullptr);
     });
-    // The CPU makes the low-poly mesh while the GPU decodes the splats.
+    // From here on the CPU works beside the GPU: it simplifies while the splats are decoded, unwraps while the skeleton is
+    // made, and spreads the skinning weights while the motion is. Only the textures need all of the shape.
     int flakes = 0;
-    std::future<std::vector<LowPoly>> cpu = std::async(std::launch::async, [&] {
-        const auto t = std::chrono::steady_clock::now();
+    std::shared_future<std::vector<Mesh>> simple = std::async(std::launch::async, [&] {
         flakes = drop_flakes(mesh);
-        if (getenv("FLITO_PROFILE")) printf("    low poly: flakes %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count());
-        std::vector<LowPoly> l { make_low_poly(mesh, o.faces, o.texture.atlas) };
-        for (int faces : o.lods) l.push_back(make_low_poly(mesh, faces, o.texture.atlas));
-        return l;
+        std::vector<Mesh> r { simplify(mesh, o.faces) };
+        for (int faces : o.lods) r.push_back(simplify(mesh, faces));
+        return r;
+    }).share();
+    std::future<std::vector<LowPoly>> unwrapping = std::async(std::launch::async, [&] {
+        std::vector<LowPoly> r;
+        for (const Mesh & m : simple.get()) r.push_back(o.textured ? unwrap(m, o.texture.atlas) : unwrapped(m));
+        return r;
     });
-    stage("splat voxels", [&] { splat_voxels = voxels("vox", splat_weights, load_splats); });
-    stage("splats", [&] { splats = fast_splat_colors(file, x, splat_voxels, std::move(splat_weights)); });
-    stage("wait low poly", [&] { low = cpu.get(); });
-    std::vector<Textures> textures;
-    stage("textures", [&] {
-        for (const LowPoly & l : low) textures.push_back(bake_textures(mesh, l, splats, photo, o.texture, report && textures.empty() ? &tex : nullptr));
-    });
-    splats = {};
-    Rigged rig;
-    if (o.rig) stage("rig", [&] { rig = rig_models(*models.rig, low, o.rig_seed); });
+    if (o.textured) {
+        stage("splat voxels", [&] { splat_voxels = voxels("vox", splat_weights, load_splats); });
+        stage("splats", [&] { splats = fast_splat_colors(file, x, splat_voxels, std::move(splat_weights)); });
+    }
+    stage("wait simplify", [&] { simple.wait(); });
+    Rig rig;
+    std::future<std::vector<Skin>> skinning;
+    if (o.rig) {
+        stage("rig", [&] { rig = make_rig(*models.rig, simple.get()[0], o.rig_seed); });
+        skinning = std::async(std::launch::async, [&] {
+            std::vector<const Mesh *> all;
+            for (const Mesh & m : simple.get()) all.push_back(&m);
+            return make_skins(rig, all);
+        });
+    }
     std::vector<Animation> moves;
     if (!o.animations.empty()) stage("motion", [&] { moves = animate(*models.motion, rig.skeleton, o.animations, o.motion); });
-    for (size_t i = 0; i < low.size(); i++) glb.push_back(model_glb(low[i], textures[i], o.rig ? &rig.skeleton : nullptr, o.rig ? &rig.skins[i] : nullptr, moves));
-    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::vector<LowPoly> low;
+    stage("wait unwrap", [&] { low = unwrapping.get(); });
+    std::vector<Textures> textures(low.size());
+    if (o.textured) stage("textures", [&] {
+        for (size_t i = 0; i < low.size(); i++) textures[i] = bake_textures(mesh, low[i], splats, photo, o.texture, report && !i ? &tex : nullptr);
+    });
+    std::vector<Gltf> r;
+    stage("pack", [&] {
+        std::vector<Skin> skins;
+        if (o.rig) skins = skinning.get();
+        for (size_t i = 0; i < low.size(); i++) {
+            r.push_back(model_gltf(low[i], textures[i]));
+            if (!o.rig) continue;
+            Skin s; // the unwrap has split vertices along its seams
+            for (int32_t v : low[i].of) { s.joints.push_back(skins[i].joints[v]); s.weights.push_back(skins[i].weights[v]); }
+            add_skeleton(r[i], Front::X, rig.skeleton, s);
+            if (!moves.empty()) add_animations(r[i], Front::X, moves);
+        }
+    });
+    const double seconds = since(t0);
     if (!o.untextured.empty()) write_glb(o.untextured, mesh);
     if (report) {
         const LowPoly & l = low[0];
         std::vector<int> faces;
         for (const LowPoly & i : low) faces.push_back((int) i.faces.size());
         char b[1024];
-        snprintf(b, sizeof b, "  mesh %zu faces, %d flakes dropped, %zu open edges, thin shell %.1f%% -> %.1f%%\n"
-            "  low poly %zu faces, %zu vertices (%zu with seams), %d charts filling %.0f%%, %zu open edges before the unwrap\n"
+        int n = snprintf(b, sizeof b, "  mesh %zu faces, %d flakes dropped, %zu open edges, thin shell %.1f%% -> %.1f%%\n  low poly %zu faces, %zu vertices, %zu open edges\n",
+            mesh.faces.size(), flakes, open_edges(mesh), fill.thin_before * 100, fill.thin_after * 100, l.faces.size(), l.vertices, l.open_edges);
+        if (o.textured) snprintf(b + n, sizeof b - n, "  unwrap: %zu vertices with seams, %d charts filling %.0f%%\n"
             "  photo: silhouettes overlap %.3f at distance %.2f scale %.3f, covers %.0f%% of the surface; splat colour error %.1f -> %.1f of 255\n",
-            mesh.faces.size(), flakes, open_edges(mesh), fill.thin_before * 100, fill.thin_after * 100,
-            l.faces.size(), l.vertices, l.position.size(), l.charts, l.atlas_used * 100, l.open_edges,
-            tex.overlap, tex.distance, tex.scale, tex.photo_share * 100, tex.color_error_before, tex.color_error);
-        *report = { b, seconds, peak, std::move(faces), (int) rig.skeleton.joints.size(), matted, std::move(cut) };
+            l.position.size(), l.charts, l.atlas_used * 100, tex.overlap, tex.distance, tex.scale, tex.photo_share * 100, tex.color_error_before, tex.color_error);
+        *report = { b, seconds, stage.peak, std::move(faces), rig.skeleton, matted, std::move(cut) };
     }
-    return glb;
+    return r;
+}
+
+void move_model(const Models & models, VramMeter & meter, Gltf & model, Front front, const PipelineOptions & o, PipelineReport * report) {
+    constexpr size_t MOST = 60000; // faces that the rig looks at; more are simplified and get the weights of what is nearest
+    check_moves(models, o, has_skeleton(model));
+    if (o.rig && has_skeleton(model)) throw std::runtime_error("the model already has a skeleton");
+    const auto t0 = Clock::now();
+    Stages stage { meter };
+    keep_gpu_pool();
+    Mesh all, seen;
+    Rig rig;
+    std::future<std::vector<Skin>> skinning;
+    Skeleton skeleton;
+    if (o.rig) {
+        stage("read", [&] {
+            all = surface(model, front);
+            seen = all.faces.size() > MOST ? simplify(weld(all), 21000) : all;
+        });
+        stage("rig", [&] { rig = make_rig(*models.rig, seen, o.rig_seed); });
+        skeleton = rig.skeleton;
+        skinning = std::async(std::launch::async, [&] { return make_skins(rig, { &all }); });
+    } else skeleton = read_skeleton(model, front);
+    std::vector<Animation> moves;
+    if (!o.animations.empty()) stage("motion", [&] { moves = animate(*models.motion, skeleton, o.animations, o.motion); });
+    stage("pack", [&] {
+        if (o.rig) add_skeleton(model, front, skeleton, skinning.get()[0]);
+        if (!moves.empty()) add_animations(model, front, moves);
+    });
+    if (report) { *report = {}; report->seconds = since(t0); report->peak_gib = stage.peak; report->skeleton = skeleton; report->faces = { o.rig ? (int) all.faces.size() : 0 }; }
 }
