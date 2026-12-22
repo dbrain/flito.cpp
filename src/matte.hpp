@@ -13,5 +13,13 @@ std::vector<float> rmbg_mask(const Weights & file, const std::vector<float> & rg
 std::vector<float> ben3_mask(const Weights & file, const std::vector<float> & rgb);
 std::string matte_name(const Weights & file); // "rmbg" or "ben3"
 
-// Fills the image's transparency, and removes the background's colour from half-transparent pixels.
-void cut_out(const Weights & file, Image & image);
+struct MatteOptions {
+    bool invert = false;      // keep the background instead
+    float sensitivity = 1;    // less drops what the network is unsure about, (0, 1]
+    int offset = 0, blur = 0; // pixels: grows the mask, or shrinks it if negative; then softens it
+    bool refine = true;       // remove the background's colour from half-transparent pixels
+    enum class Result { Cutout, Color, Mask } result = Result::Cutout; // transparent, on `color`, or the mask itself in grey
+    unsigned char color[3] = {};
+};
+// The networks see 1024 x 1024 whatever the image's size, so only time and RAM grow with it.
+void cut_out(const Weights & file, Image & image, const MatteOptions & options = {});

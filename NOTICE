@@ -6,7 +6,7 @@ thirdparty/flash_attention: https://github.com/Dao-AILab/flash-attention, BSD 3-
 thirdparty/meshoptimizer: https://github.com/zeux/meshoptimizer, MIT. thirdparty/xatlas.*: https://github.com/jpcy/xatlas, MIT.
 thirdparty/httplib.h: https://github.com/yhirose/cpp-httplib, MIT. thirdparty/json.hpp: https://github.com/nlohmann/json, MIT.
 
-thirdparty/stb_image.h, thirdparty/stb_image_write.h: Sean Barrett, public domain or MIT.
+thirdparty/stb_image.h: Sean Barrett, public domain or MIT.
 
 The model code was ported from OzzyGT/flito_custom_blocks (Apache License 2.0, The HuggingFace Team), a
 reimplementation of apple-aiml-research/ml-flito. The occupancy decoder is TRELLIS's (Microsoft, MIT).

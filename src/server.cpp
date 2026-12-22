@@ -12,6 +12,8 @@
 //   POST /v1/rig                     multipart: "request" (JSON, optional) + "model", or a .glb as the body -> that model with a skeleton
 //   POST /v1/animate                 same input, "animations" required -> that model with those clips; gets a skeleton first if it has none
 //   POST /v1/load, /v1/unload        weights in RAM and the GPU, now
+//   GET  /v1/gpu/status              {"loaded", "gpu", "busy"}, for a scheduler that shares the card
+//   POST /unload                     gives the GPU back but keeps the weights in RAM; a running job is finished first
 // Request fields: seed, steps, faces, atlas, texture_mode ("generated" = no photo), normal_map, fill, generate_lods, gpu,
 //   rig (true: a skeleton and skinning weights), rig_seed,
 //   animations ({"walk": "An object walks forward."}: clips of two seconds, by name; they turn rig on;
@@ -21,6 +23,10 @@
 //   matting ("rmbg" or "ben3", whichever --matte files were passed; the first one is the default).
 // An image without transparency has its background removed first; naming a matting model does that to any image. What needs a
 // network that was not passed is refused. Only the networks a job uses are loaded.
+// /v1/matte also knows: sensitivity (0 to 1; less drops what the network is unsure about), mask_offset (pixels, grows or shrinks
+//   the mask), mask_blur (pixels), invert, refine (false: leave the background's colour in soft edges), bg_mode ("alpha", or "color"
+//   for an opaque image on bg_color, "#rrggbb"), mask_only (true: the mask itself, in grey). The answer's X-Matting and X-Seconds
+//   headers say which network did it and how long it took.
 // /v1/rig and /v1/animate know: rig_seed, seed, animations, front ("x" or "z": where the model looks; the default is x for models
 //   made here and z, as glTF has it, for others).
 // The GPU is given back completely after --gpu-idle seconds without work, the RAM after --ram-idle.
@@ -57,6 +63,7 @@ struct Job {
     json manifest;
     PipelineOptions options;
     std::string matting; // which network, "" for none
+    MatteOptions matte;  // for Kind::Matte
     std::vector<uint8_t> png;
     json echo;         // request fields as understood
     double created = unix_time(), updated = created, started = 0, completed = 0;
@@ -103,16 +110,21 @@ public:
     void wait(const JobPtr & j) { std::unique_lock<std::mutex> l(m_); changed_.wait(l, [&] { return j->finished() || stop_; }); }
     JobPtr find(const std::string & id) { std::lock_guard<std::mutex> l(m_); auto i = jobs_.find(id); return i == jobs_.end() ? nullptr : i->second; }
 
-    // Asks the worker to load or unload and waits until it has. Returns the error, if any.
-    std::string control(bool load) {
+    // Asks the worker to load or give things back and waits until it has. Returns the error, if any.
+    enum class Want { Load, FreeGpu, FreeAll };
+    std::string control(Want want) {
         std::unique_lock<std::mutex> l(m_);
         const long ticket = ++asked_;
-        want_load_ = load;
+        want_ = want;
         wake_.notify_all();
         changed_.wait(l, [&] { return done_ >= ticket || stop_; });
         return control_error_;
     }
 
+    json gpu_status() {
+        std::lock_guard<std::mutex> l(m_);
+        return { {"loaded", on_gpu_}, {"gpu", gpu}, {"busy", busy_ || !queue_.empty()} };
+    }
     json describe(const JobPtr & j) {
         std::lock_guard<std::mutex> l(m_);
         json r = j->echo;
@@ -222,9 +234,10 @@ private:
             if (j->kind == Job::Kind::Matte) {
                 const auto t = Clock::now();
                 keep_gpu_pool();
-                cut_out(*matte, image);
+                cut_out(*matte, image, j->matte);
                 trim_gpu_pool();
-                png = encode_png(image);
+                using Result = MatteOptions::Result;
+                png = encode_png(image, j->matte.result == Result::Cutout ? 4 : j->matte.result == Result::Color ? 3 : 1);
                 r.seconds = std::chrono::duration<double>(Clock::now() - t).count();
             } else {
                 const Models used { use(file_, model), matte, j->options.rig ? use(rig_file_, rig) : nullptr, moving ? use(motion_file_, motion) : nullptr };
@@ -248,16 +261,16 @@ private:
         while (true) {
             JobPtr j;
             long ticket = 0;
-            bool load = false;
+            Want want = Want::Load;
             {
                 std::unique_lock<std::mutex> l(m_);
                 wake_.wait_for(l, std::chrono::seconds(1), [&] { return stop_ || !queue_.empty() || asked_ > done_; });
                 if (stop_) break;
-                if (asked_ > done_) { ticket = asked_; load = want_load_; }
+                if (asked_ > done_) { ticket = asked_; want = want_; }
                 else if (!queue_.empty()) { j = queue_.front(); queue_.pop_front(); busy_ = true; j->started = unix_time(); }
             }
             try {
-                if (ticket) { if (load) load_all(); else release_ram(); last = Clock::now(); }
+                if (ticket) { if (want == Want::Load) load_all(); else if (want == Want::FreeGpu) release_gpu(); else release_ram(); last = Clock::now(); }
                 else if (j) run(j);
                 else {
                     const auto idle = Clock::now() - last;
@@ -300,7 +313,8 @@ private:
     std::string control_error_;
     long asked_ = 0, done_ = 0, accepted_ = 0, completed_ = 0, failed_ = 0;
     double wall_ = 0;
-    bool stop_ = false, busy_ = false, in_ram_ = false, on_gpu_ = false, want_load_ = false;
+    bool stop_ = false, busy_ = false, in_ram_ = false, on_gpu_ = false;
+    Want want_ = Want::Load;
 };
 
 template <class T> T field(const json & r, const char * name, T otherwise) {
@@ -356,7 +370,22 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
         o.animations.push_back({ name, prompt });
         o.rig = true;
     }
-    if (kind == Job::Kind::Matte && j->matting.empty()) throw BadRequest("this server was started without --matte");
+    if (kind == Job::Kind::Matte) {
+        if (j->matting.empty()) throw BadRequest("this server was started without --matte");
+        MatteOptions & m = j->matte;
+        m.invert = field(r, "invert", m.invert);
+        m.refine = field(r, "refine", m.refine);
+        m.sensitivity = field(r, "sensitivity", m.sensitivity);
+        if (!(m.sensitivity >= 0 && m.sensitivity <= 1)) throw BadRequest("sensitivity must be 0 to 1");
+        m.offset = within(field(r, "mask_offset", 0), -256, 256, "mask_offset");
+        m.blur = within(field(r, "mask_blur", 0), 0, 256, "mask_blur");
+        const std::string back = field<std::string>(r, "bg_mode", "alpha"), color = field<std::string>(r, "bg_color", "#000000");
+        if (back != "alpha" && back != "color") throw BadRequest("bg_mode must be alpha or color");
+        if (color.size() != 7 || color[0] != '#' || color.find_first_not_of("0123456789abcdefABCDEF", 1) != std::string::npos) throw BadRequest("bg_color must be #rrggbb");
+        for (int c = 0; c < 3; c++) m.color[c] = (unsigned char) std::stoi(color.substr(1 + c * 2, 2), nullptr, 16);
+        m.result = field(r, "mask_only", false) ? MatteOptions::Result::Mask : back == "color" ? MatteOptions::Result::Color : MatteOptions::Result::Cutout;
+    }
+    if (kind != Job::Kind::Model) try { check_image(j->image.data(), j->image.size()); } catch (const std::exception & e) { throw BadRequest(e.what()); }
     if (kind == Job::Kind::Model) {
         const std::string front = field<std::string>(r, "front", "");
         if (!front.empty() && front != "x" && front != "z") throw BadRequest("front must be x or z");
@@ -451,8 +480,10 @@ int main(int argc, char ** argv) try {
         const JobPtr j = submit(q, p, Job::Kind::Matte);
         if (!j) return;
         s.wait(j);
-        if (j->status == "completed") p.set_content((const char *) j->png.data(), j->png.size(), "image/png");
-        else send(p, 500, s.describe(j));
+        if (j->status != "completed") return send(p, 500, s.describe(j));
+        p.set_header("X-Matting", j->matting);
+        p.set_header("X-Seconds", std::to_string(j->report.seconds));
+        p.set_content((const char *) j->png.data(), j->png.size(), "image/png");
     });
     http.Get(R"(/v1/jobs/([0-9a-f]{32})/cutout)", [&](const httplib::Request & q, httplib::Response & p) {
         const JobPtr j = s.find(q.matches[1]);
@@ -480,16 +511,21 @@ int main(int argc, char ** argv) try {
     });
     for (const bool load : { true, false })
         http.Post(load ? "/v1/load" : "/v1/unload", [&, load](const httplib::Request &, httplib::Response & p) {
-            const std::string e = s.control(load);
+            const std::string e = s.control(load ? Service::Want::Load : Service::Want::FreeAll);
             if (e.empty()) send(p, 200, s.health()); else send(p, 500, { {"error", e} });
         });
+    http.Get("/v1/gpu/status", [&](const httplib::Request &, httplib::Response & p) { send(p, 200, s.gpu_status()); });
+    http.Post("/unload", [&](const httplib::Request &, httplib::Response & p) {
+        const std::string e = s.control(Service::Want::FreeGpu);
+        if (e.empty()) send(p, 200, s.gpu_status()); else send(p, 500, { {"error", e} });
+    });
     http.set_error_handler([&](const httplib::Request &, httplib::Response & p) { if (p.body.empty()) send(p, p.status, { {"error", p.status == 404 ? "not_found" : "bad_request"} }); });
 
     g_http = &http;
     signal(SIGTERM, [](int) { g_http->stop(); });
     signal(SIGINT,  [](int) { g_http->stop(); });
     s.start();
-    if (preload) { const std::string e = s.control(true); if (!e.empty()) { s.stop(); throw std::runtime_error(e); } }
+    if (preload) { const std::string e = s.control(Service::Want::Load); if (!e.empty()) { s.stop(); throw std::runtime_error(e); } }
     printf("listening on %s:%d, GPU %s\n", host.c_str(), port, s.gpu.c_str());
     const bool ok = http.listen(host, port);
     s.stop();

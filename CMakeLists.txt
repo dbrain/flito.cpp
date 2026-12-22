@@ -12,6 +12,8 @@ set(CMAKE_CUDA_ARCHITECTURES 86 CACHE STRING "CUDA architectures")
 enable_language(CUDA)
 find_package(CUDAToolkit REQUIRED)
 find_package(OpenMP REQUIRED COMPONENTS CXX)
+set(ZLIB_USE_STATIC_LIBS ON)
+find_package(ZLIB REQUIRED)
 
 set(GGML_CUDA ON CACHE BOOL "" FORCE)
 set(GGML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -20,7 +22,7 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 add_subdirectory(ggml)
 
 add_library(flito STATIC
-    src/gpu.cpp src/weights.cpp src/graph.cpp src/image.cpp src/generator.cpp
+    src/gpu.cpp src/weights.cpp src/graph.cpp src/image.cpp src/png.cpp src/generator.cpp
     src/voxel_structure.cpp src/voxel_queries.cpp src/mesh_queries.cpp src/mesh_clean.cpp src/glb.cpp
     src/occupancy.cu src/splats.cu src/mesh_upsample.cu src/fill.cu src/flexicubes.cu
     src/pipeline.cpp src/lowpoly.cpp src/texture.cu src/gltf.cpp src/game_asset.cpp src/jpeg.cpp
@@ -34,7 +36,7 @@ set_source_files_properties(src/attention_32.cu src/attention_64.cu src/attentio
 target_include_directories(flito PUBLIC src PRIVATE thirdparty/meshoptimizer/src)
 target_include_directories(flito SYSTEM PUBLIC thirdparty) # json.hpp, httplib.h, xatlas.h
 set_source_files_properties(thirdparty/xatlas.cpp PROPERTIES COMPILE_OPTIONS -w)
-target_link_libraries(flito PUBLIC ggml CUDA::cudart_static CUDA::cublas CUDA::cufft CUDA::nvml CUDA::nvjpeg OpenMP::OpenMP_CXX)
+target_link_libraries(flito PUBLIC ggml CUDA::cudart_static CUDA::cublas CUDA::cufft CUDA::nvml CUDA::nvjpeg OpenMP::OpenMP_CXX ZLIB::ZLIB)
 target_compile_options(flito PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 
 add_executable(flito-cli src/main.cpp)

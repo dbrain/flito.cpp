@@ -7,10 +7,6 @@
 #define STB_IMAGE_STATIC
 #pragma GCC diagnostic ignored "-Wunused-function"
 #include "stb_image.h"
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#define STB_IMAGE_WRITE_STATIC
-#define STBI_WRITE_NO_STDIO
-#include "stb_image_write.h"
 
 namespace {
 
@@ -113,13 +109,6 @@ Photo prepare_photo(const Image & image, int most) {
     return p;
 }
 
-std::vector<uint8_t> encode_png(const Image & image) {
-    std::vector<uint8_t> out;
-    stbi_write_png_to_func([](void * to, void * data, int n) { auto & v = *(std::vector<uint8_t> *) to; v.insert(v.end(), (uint8_t *) data, (uint8_t *) data + n); },
-                           &out, image.width, image.height, 4, image.rgba.data(), image.width * 4);
-    if (out.empty()) throw std::runtime_error("cannot write the PNG");
-    return out;
-}
 bool is_opaque(const Image & image) {
     for (size_t i = 3; i < image.rgba.size(); i += 4) if (image.rgba[i] != 255) return false;
     return true;
@@ -133,6 +122,11 @@ Image load_image(const std::string & path) {
     int w = 0, h = 0, channels = 0;
     unsigned char * p = stbi_load(path.c_str(), &w, &h, &channels, 4);
     return take(p, w, h, path);
+}
+void check_image(const void * bytes, size_t n) {
+    int w = 0, h = 0, channels = 0;
+    if (!stbi_info_from_memory((const unsigned char *) bytes, (int) n, &w, &h, &channels)) throw std::runtime_error(std::string("cannot read the image: ") + stbi_failure_reason());
+    if ((int64_t) w * h > MOST_PIXELS) throw std::runtime_error("the image is " + std::to_string(w) + " x " + std::to_string(h) + ", more than " + std::to_string(MOST_PIXELS >> 20) + " megapixels");
 }
 Image decode_image(const void * bytes, size_t n) {
     int w = 0, h = 0, channels = 0;
