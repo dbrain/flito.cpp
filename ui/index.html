@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>flito</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cg fill='none' stroke='%232b8a68' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='8' cy='3' r='1.6'/%3E%3Cpath d='M8 5v5M3 6l5 1 5-1M5 15l3-5 3 5'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js","three/addons/":"./vendor/jsm/"}}</script>
+</head>
+<body class="empty">
+<main id="stage" aria-label="3D view">
+  <div id="view"></div>
+  <div id="invite">
+    <p><b>Start with a picture of a character</b></p>
+    <p>It becomes a 3D model with a skeleton and motions.<br>A .glb model works too.</p>
+  </div>
+  <div id="overlays" hidden>
+    <button type="button" id="show-bones" aria-pressed="false">Skeleton</button>
+    <button type="button" id="show-wires" aria-pressed="false">Wireframe</button>
+    <button type="button" id="reset-view">Reset view</button>
+  </div>
+  <div id="messages">
+    <div id="progress" role="status" hidden>
+      <span class="spinner" aria-hidden="true"></span>
+      <span class="grow"><span id="progress-text"></span> <span id="progress-note"></span></span>
+      <span id="elapsed" aria-hidden="true"></span>
+      <button type="button" id="cancel">Cancel</button>
+    </div>
+    <div id="notice" role="alert" hidden>
+      <span class="grow" id="notice-text"></span>
+      <button type="button" id="retry">Try again</button>
+      <button type="button" id="dismiss" aria-label="Dismiss">✕</button>
+    </div>
+  </div>
+  <div id="player" hidden>
+    <button type="button" id="play" aria-label="Pause"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="i-pause" d="M4 2h3v12H4zM9 2h3v12H9z"/><path class="i-play" d="M4 2l10 6-10 6z"/></svg></button>
+    <input type="range" id="time" min="0" max="1" step="0.001" value="0" aria-label="Position in the clip">
+    <select id="speed" aria-label="Speed">
+      <option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+    </select>
+  </div>
+</main>
+
+<div id="panel">
+  <header>
+    <h1>flito</h1>
+    <button type="button" id="open-model">Open .glb</button>
+    <input type="file" id="model-file" accept=".glb,model/gltf-binary" hidden>
+  </header>
+
+  <section aria-labelledby="h-image">
+    <h2 id="h-image">Picture</h2>
+    <input type="file" id="image-file" accept="image/*" hidden>
+    <button type="button" id="pick"><b>Choose a picture</b><span>or drop or paste one: one character, whole body</span></button>
+    <div id="picture" hidden>
+      <div id="thumb"><img id="thumb-img" alt="The chosen picture"></div>
+      <div id="picture-side">
+        <div class="tabs" role="group" aria-label="Show">
+          <button type="button" id="tab-photo" aria-pressed="true">Picture</button>
+          <button type="button" id="tab-cut" aria-pressed="false">Cut-out</button>
+        </div>
+        <button type="button" id="pick-other" class="link">Choose another</button>
+      </div>
+    </div>
+    <button type="button" id="make" class="primary" hidden>Make character</button>
+    <details id="options">
+      <summary>Options</summary>
+      <label>Background removal
+        <select id="matting"><option value="">Automatic</option></select></label>
+      <label>Seed
+        <span class="with-button"><input type="number" id="seed" min="0" max="4294967295" step="1" value="42" inputmode="numeric"><button type="button" id="dice">Random</button></span></label>
+      <p class="hint">Another seed gives another guess at what the picture does not show, such as the back.</p>
+    </details>
+  </section>
+
+  <section aria-labelledby="h-motion" id="motion" hidden>
+    <h2 id="h-motion">Motions</h2>
+    <form id="motion-form">
+      <label for="prompt" class="visually-hidden">Describe a motion</label>
+      <input type="text" id="prompt" maxlength="300" autocomplete="off" enterkeyhint="go" placeholder="An object waves its right hand.">
+      <button type="submit" id="add" class="primary">Animate</button>
+    </form>
+    <div id="ideas" role="group" aria-label="Examples"></div>
+    <ul id="clips"></ul>
+  </section>
+
+  <section aria-labelledby="h-rig" id="rig" hidden>
+    <h2 id="h-rig">Skeleton</h2>
+    <p id="rig-info"></p>
+    <div class="row">
+      <button type="button" id="rerig">Try another skeleton</button>
+      <button type="button" id="undo" hidden>Undo</button>
+    </div>
+    <label id="front-label" hidden>The model looks along
+      <select id="front"><option value="">Automatic</option><option value="z">+Z (glTF standard)</option><option value="x">+X</option></select></label>
+  </section>
+
+  <section aria-labelledby="h-export" id="export" hidden>
+    <h2 id="h-export">Export</h2>
+    <button type="button" id="save-glb" class="primary"><b>Download GLB</b><span id="glb-info"></span></button>
+    <div class="row" id="static">
+      <button type="button" data-format="usdz">USDZ</button>
+      <button type="button" data-format="obj">OBJ</button>
+      <button type="button" data-format="stl">STL</button>
+    </div>
+    <p class="hint">These three hold the pose on screen, <b>without skeleton or animation</b>. USDZ keeps the colours; OBJ and STL are shape only (STL: 100 mm on its longest side, for printing).</p>
+  </section>
+</div>
+<div id="drop-veil" hidden>Drop a picture or a .glb</div>
+<noscript>This page needs JavaScript.</noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>
