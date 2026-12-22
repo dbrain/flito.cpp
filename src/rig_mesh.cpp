@@ -105,7 +105,7 @@ template <class F> void around(const Welded & m, const std::vector<float> & x, i
 // weights: [vertices][joints], changed in place. joints: like m.points.
 static void reattach(const Welded & m, const std::vector<V3> & joints, const std::vector<int> & parents, const std::vector<std::string> & labels, std::vector<float> & weights) {
     constexpr int SLICES = 4, SECTORS = 8;
-    constexpr float FAR = 2.6f;   // times the thickness
+    constexpr float FAR = 2.6f; // times the thickness
     const int n = (int) m.points.size(), count = (int) joints.size();
     // Limbs by number, -1 for the trunk and head
     std::vector<int> limb(count, -1);
@@ -176,7 +176,7 @@ static void reattach(const Welded & m, const std::vector<V3> & joints, const std
         for (int s = std::max(0, place[i].slice - 1); s <= std::min(SLICES - 1, place[i].slice + 1); s++) t = std::max(t, b.thickness[s]);
         loose[i] = t > 0 && place[i].distance > FAR * t;
     }
-    // So is a piece of a limb's surface that is cut off from the limb and does not go around any of its bones
+    // So is a small piece of a limb's surface that is cut off from the rest
     std::vector<char> done(n);
     std::vector<std::vector<std::vector<int>>> pieces(limbs);
     for (int i = 0; i < n; i++) if (limb[owner[i]] >= 0 && !loose[i] && !done[i]) {
@@ -191,12 +191,7 @@ static void reattach(const Welded & m, const std::vector<V3> & joints, const std
     for (auto & of : pieces) {
         size_t largest = 0;
         for (auto & p : of) largest = std::max(largest, p.size());
-        for (auto & p : of) if (p.size() < largest) {
-            std::map<std::pair<int, int>, unsigned> sectors;
-            bool around = false;
-            for (int v : p) around |= __builtin_popcount(sectors[{ place[v].bone, place[v].slice }] |= 1u << sector_of(v)) >= 6;
-            if (!around) for (int v : p) loose[v] = 1;
-        }
+        for (auto & p : of) if (p.size() < largest / 4) for (int v : p) loose[v] = 1;
     }
     // Connected loose parts, each to the joint it touches most. The trunk and head come first: what hangs from them may well lean
     // against a limb, but what a hand holds touches nothing else.
