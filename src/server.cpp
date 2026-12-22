@@ -14,7 +14,8 @@
 //   POST /v1/load, /v1/unload        weights in RAM and the GPU, now
 // Request fields: seed, steps, faces, atlas, texture_mode ("generated" = no photo), normal_map, fill, generate_lods, gpu,
 //   rig (true: a skeleton and skinning weights), rig_seed,
-//   animations ({"walk": "An object walks forward."}: clips of two seconds, by name; they turn rig on).
+//   animations ({"walk": "An object walks forward."}: clips of two seconds, by name; they turn rig on;
+//     a skeleton that cannot be animated, such as a truck's, still returns the model, with metadata.animations_skipped).
 //   texture (false: only the shape, no colours or unwrap),
 //   remove_background (true: matting even if the image has transparency),
 //   matting ("rmbg" or "ben3", whichever --matte files were passed; the first one is the default).
@@ -132,6 +133,7 @@ public:
                               {"rigged", j->options.rig}, {"background_removed", j->report.matted} };
             if (j->options.rig) r["metadata"]["joints"] = j->report.skeleton.joints.size();
             if (j->report.peak_gib > 0) r["metadata"]["peak_vram_gib"] = j->report.peak_gib;
+            if (!j->report.not_animated.empty()) r["metadata"]["animations_skipped"] = j->report.not_animated;
             if (!j->manifest.is_null()) r["metadata"]["game_asset"] = j->manifest;
             if (j->glb.size() > 1) r["metadata"]["lod_faces"] = std::vector<int>(j->report.faces.begin() + 1, j->report.faces.end());
         }

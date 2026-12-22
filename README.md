@@ -5,7 +5,7 @@ Plan and background: `/home/dbrain/handoffs/docker/flito/HANDOFF-flito-cpp-port.
 
 1. Matting, only if the image has no transparency or it is asked for: BEN3 (0.4 s, 0.40 GiB) or RMBG-2.0 (0.45 s, 0.43 GiB).
 2. Shape and colour (Apple's FLiTo): solid mesh -> 21k faces, unwrapped, 2048 px colour and normal maps: 4.4-4.6 s, 0.53 GiB.
-3. Optional skeleton and skinning weights (RigAnything): 0.35-0.65 s, 0.58-0.62 GiB, the peak of the whole run.
+3. Optional skeleton and skinning weights (RigAnything): 0.35-0.65 s, 0.59-0.62 GiB, the peak of the whole run.
 4. Optional animations from text prompts (UniMate), two seconds each: 0.3 s per clip, 0.33 GiB. Skeletons of 5 to 64 joints.
 
 Any step also runs alone: `/v1/matte`, `/v1/generate` with `"texture": false` for just the shape, `/v1/rig` and `/v1/animate` for any .glb,

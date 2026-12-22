@@ -21,7 +21,7 @@ struct PipelineOptions {
     TextureOptions texture;
     std::string untextured; // also write the full mesh to this .glb
 };
-struct PipelineReport { std::string text; double seconds = 0, peak_gib = 0; std::vector<int> faces; Skeleton skeleton; bool matted = false; Image cutout; }; // cutout: the image after matting, if there was any
+struct PipelineReport { std::string text; double seconds = 0, peak_gib = 0; std::vector<int> faces; Skeleton skeleton; bool matted = false; Image cutout; std::string not_animated; }; // cutout: the image after matting, if there was any; not_animated: why the clips are missing
 
 // The model, then one per entry of options.lods. An image without transparency goes through matting first.
 std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const Image & image, const PipelineOptions & options, PipelineReport * report = nullptr);

@@ -3,6 +3,7 @@
 #include "glb.hpp"
 #include "matte.hpp"
 #include "rig.hpp"
+#include <cstring>
 #include <future>
 #include <map>
 
@@ -109,7 +110,11 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
         });
     }
     std::vector<Animation> moves;
-    if (!o.animations.empty()) stage("motion", [&] { moves = animate(*models.motion, rig.skeleton, o.animations, o.motion); });
+    std::string not_animated;
+    if (!o.animations.empty()) stage("motion", [&] {
+        try { moves = animate(*models.motion, rig.skeleton, o.animations, o.motion); }
+        catch (const CannotAnimate & e) { not_animated = e.what(); } // the model is still worth having
+    });
     std::vector<LowPoly> low;
     stage("wait unwrap", [&] { low = unwrapping.get(); });
     std::vector<Textures> textures(low.size());
@@ -141,7 +146,8 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
         if (o.textured) snprintf(b + n, sizeof b - n, "  unwrap: %zu vertices with seams, %d charts filling %.0f%%\n"
             "  photo: silhouettes overlap %.3f at distance %.2f scale %.3f, covers %.0f%% of the surface; splat colour error %.1f -> %.1f of 255\n",
             l.position.size(), l.charts, l.atlas_used * 100, tex.overlap, tex.distance, tex.scale, tex.photo_share * 100, tex.color_error_before, tex.color_error);
-        *report = { b, seconds, stage.peak, std::move(faces), rig.skeleton, matted, std::move(cut) };
+        if (!not_animated.empty()) n = (int) strlen(b), snprintf(b + n, sizeof b - n, "  no animations: %s\n", not_animated.c_str());
+        *report = { b, seconds, stage.peak, std::move(faces), rig.skeleton, matted, std::move(cut), not_animated };
     }
     return r;
 }

@@ -203,7 +203,7 @@ struct MotionNet::State {
     State(const Weights & f, const MotionSkeleton & s) : file(f), host { f.tensors("motion") }, w(f, "motion"), net(w, f.i32("motion.dim"), 0, 0) {
         dim = file.i32("motion.dim"); layers = file.i32("motion.layers"); heads = file.i32("motion.heads"); frames = file.i32("motion.frames");
         joints = (int) s.rest.size();
-        if (joints < 5 || joints > MAX_LEN) throw std::runtime_error("a skeleton of " + std::to_string(joints) + " joints cannot be animated, only 5 to 64");
+        if (joints < 5 || joints > MAX_LEN) throw CannotAnimate("a skeleton of " + std::to_string(joints) + " joints cannot be animated, only 5 to 64");
         if (dim != heads * 64 || dim != 512 || frames + 1 > MAX_LEN) throw std::runtime_error("this motion model has other dimensions");
         rows = (frames + 1) * joints;
         mlp = (int) w.get("blocks.0.mlp.w3.weight").ne[0];

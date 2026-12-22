@@ -40,4 +40,5 @@ std::vector<int> tokenize(const Weights & file, const std::string & text);
 
 Animation decode_motion(const Weights & file, const MotionSkeleton & s, const std::vector<float> & features, const std::string & name);
 struct Prompt { std::string name, text; };
+struct CannotAnimate : std::runtime_error { using std::runtime_error::runtime_error; }; // too few joints, such as a truck's, or too many
 std::vector<Animation> animate(const Weights & file, const Skeleton & skeleton, const std::vector<Prompt> & prompts, const MotionOptions & options);
