@@ -31,14 +31,13 @@ function writeGlb({ doc, bin }) {
   return out.buffer;
 }
 
-// front: where the model looks. Only flito's own files say so; glTF's rule is +z.
+// front: where the model looks, by the service's own rule (front_of in src/gltf.cpp).
 export function describe(buffer) {
   const { doc } = readGlb(buffer), nodes = doc.nodes ?? [], skins = doc.skins ?? [];
-  const game = nodes.some(n => n.extras?.asset_contract && n.extras.forward_axis === '-Z');
   return {
     joints: new Set(skins.flatMap(s => s.joints)).size,
     clips: (doc.animations ?? []).map((a, i) => a.name || 'Clip ' + (i + 1)),
-    front: game ? '-z' : doc.asset?.generator === 'flito.cpp' ? 'x' : 'z',
+    front: doc.asset?.generator !== 'flito.cpp' ? 'z' : nodes.some(n => n.extras?.forward_axis === '-Z') ? '-z' : 'x',
     // Only a skeleton that flito added can be taken off again: it never changes the mesh.
     removable: skins.length > 0 && skins.every(s => nodes[s.skeleton]?.extras?.rig_naming_contract),
   };
@@ -53,6 +52,15 @@ export function withoutClip(buffer, index) {
 
 export function withoutSkeleton(buffer) {
   const glb = readGlb(buffer), { doc } = glb, gone = new Set();
+  // flito writes the skinning data, and everything after it, behind the model's own
+  const first = Math.min(...doc.meshes.flatMap(m => m.primitives.map(p => p.attributes.JOINTS_0 ?? Infinity)));
+  if (first < doc.accessors.length) {
+    const view = doc.accessors[first].bufferView;
+    glb.bin = glb.bin.subarray(0, doc.bufferViews[view].byteOffset);
+    doc.buffers[0].byteLength = glb.bin.length;
+    doc.accessors.length = first;
+    doc.bufferViews.length = view;
+  }
   for (const s of doc.skins) { gone.add(s.skeleton); s.joints.forEach(j => gone.add(j)); }
   delete doc.skins;
   delete doc.animations;

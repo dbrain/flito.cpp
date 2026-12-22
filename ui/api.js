@@ -14,12 +14,13 @@ function explain(status, reason) {
 async function call(path, options) {
   let r;
   try { r = await fetch(path, options); } catch (e) {
-    if (e.name === 'AbortError') throw e;
-    throw new ServiceError('The service cannot be reached. It may be restarting; try again in a minute.');
+    if (options?.signal?.aborted) throw e;
+    throw Object.assign(new ServiceError('The service cannot be reached. It may be restarting; try again in a minute.'), { unreachable: true });
   }
   if (r.ok) return r;
   const reason = await r.json().then(j => String(j.error ?? ''), () => '');
-  throw new ServiceError(explain(r.status, reason), reason);
+  if (reason === 'job_not_found') throw Object.assign(new ServiceError('The service no longer has this job. It was probably restarted.', reason), { lost: true });
+  throw Object.assign(new ServiceError(explain(r.status, reason), reason), { unreachable: r.status >= 502 && r.status <= 504 && reason !== 'queue_full' });
 }
 
 function post(path, part, blob, request, signal) {
@@ -29,19 +30,44 @@ function post(path, part, blob, request, signal) {
   return call(path, { method: 'POST', body: form, signal });
 }
 
-export const health = () => call('v1/health').then(r => r.json());
-
-// A model without a skeleton. The answer's file name is the job's id, which leads to the cut-out.
-export async function generate(image, request, signal) {
-  const r = await post('v1/generate', 'image', image, request, signal), model = await r.arrayBuffer();
-  const id = /([0-9a-f]{32})\.glb/.exec(r.headers.get('Content-Disposition') ?? '')?.[1];
-  let cutout = null;
-  if (id) try {
-    const job = await (await call('v1/jobs/' + id, { signal })).json();
-    if (job.cutout_url) cutout = await (await call('v1/jobs/' + id + '/cutout', { signal })).blob();
-  } catch (e) { if (e.name === 'AbortError') throw e; } // only the preview is missing
-  return { model, cutout };
+// Until ms have passed, or the phone wakes up or is online again
+function pause(ms, signal) {
+  return new Promise((done, fail) => {
+    const stop = new AbortController(), end = () => { stop.abort(); clearTimeout(timer); signal.aborted ? fail(signal.reason) : done(); };
+    const timer = setTimeout(end, ms);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) end(); }, { signal: stop.signal });
+    addEventListener('online', end, { signal: stop.signal });
+    signal.addEventListener('abort', end, { signal: stop.signal });
+    if (signal.aborted) end();
+  });
 }
+// Asks again while the service is out of reach, for about a minute of being awake
+async function patiently(ask, signal, trouble) {
+  for (let tries = 0;; tries++) try { return await ask(); } catch (e) {
+    if (signal.aborted || !(e.unreachable || e instanceof TypeError) || tries >= 30) throw e; // TypeError: cut off halfway through the answer
+    trouble();
+    await pause(2000, signal);
+  }
+}
+
+export const health = () => call('v1/health').then(r => r.json());
 export const matte = (image, request, signal) => post('v1/matte', 'image', image, request, signal).then(r => r.blob());
-export const rig = (model, request, signal) => post('v1/rig', 'model', new Blob([model]), request, signal).then(r => r.arrayBuffer());
-export const animate = (model, request, signal) => post('v1/animate', 'model', new Blob([model]), request, signal).then(r => r.arrayBuffer());
+
+// These start a job and return its id. generate makes a model without a skeleton.
+const started = answer => answer.then(r => r.json()).then(j => j.id);
+export const generate = (image, request, signal) => started(post('v1/generate?wait=0', 'image', image, request, signal));
+export const rig = (model, request, signal) => started(post('v1/rig?wait=0', 'model', new Blob([model]), request, signal));
+export const animate = (model, request, signal) => started(post('v1/animate?wait=0', 'model', new Blob([model]), request, signal));
+
+// Waits for a job. onStatus gets queued, waiting_for_gpu, running or unreachable.
+export async function finished(id, signal, onStatus) {
+  for (;;) {
+    const job = await patiently(() => call('v1/jobs/' + id, { signal }).then(r => r.json()), signal, () => onStatus('unreachable'));
+    if (job.status === 'completed') return job;
+    if (job.status === 'failed') throw new ServiceError(explain(500, job.error ?? ''), job.error ?? '');
+    onStatus(job.status);
+    await pause(400, signal);
+  }
+}
+export const result = (id, signal, trouble = () => {}) => patiently(() => call('v1/jobs/' + id + '/result', { signal }).then(r => r.arrayBuffer()), signal, trouble);
+export const cutout = (id, signal) => call('v1/jobs/' + id + '/cutout', { signal }).then(r => r.blob());

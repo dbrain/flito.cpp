@@ -8,8 +8,11 @@ const FIRST = { Walk: 'An object walks forward.', Wave: 'An object waves its rig
 const IDEAS = { Idle: 'An object stands idle and breathes.', Run: 'An object runs.', Jump: 'An object jumps up.', Attack: 'An object attacks with a swing of its arm.', Dance: 'An object dances happily.', Bow: 'An object bows down.' };
 
 // The character on screen. bytes is always a whole .glb as the service returned it; the export is just that.
-// bare: the same without skeleton, null if there is no way back to it. prompts: what each clip was asked with, by name.
+// bare: the same without skeleton, if known. prompts: what each clip was asked with, by name. job: whose result bytes is, null for
+// an opened file. gone: clips of that result that were removed here.
 let model = null, before = null;
+// The job that is waited for: { id, step, text, since, next: what the model will be, play, ... }
+let pending = null;
 let image = null, cutout = null, thumbs = [], tab = 'photo';
 let running = null, offered = { rig: true, animations: true };
 const asked = new Map(); // how often each prompt was used: asking again gives another motion
@@ -20,36 +23,43 @@ let scrubbing = false, current = -1;
 // ---- one thing at a time, with a clock
 
 class Quiet extends Error {}
-async function run(text, work) {
+async function run(text, work, again = () => run(text, work)) {
   if (running) return;
-  const stop = new AbortController(), t0 = performance.now();
-  running = { stop, text };
+  const stop = new AbortController();
+  running = { stop, since: Date.now(), status: '', again };
   say(null);
   step(text);
-  const tick = () => {
-    const s = (performance.now() - t0) / 1000;
-    el('elapsed').textContent = s.toFixed(0) + ' s';
-    el('progress-note').textContent = s > 25 ? 'Slower than usual; the graphics card may be busy or the service is still loading.' : '';
-  };
-  tick();
   const timer = setInterval(tick, 250);
   el('progress').hidden = false;
   refresh();
+  let after = null;
   try {
     await work(stop.signal);
   } catch (e) {
-    if (e.name !== 'AbortError') {
+    if (stop.signal.aborted) {
+      if (pending) after = () => say('The service still finishes that job, so the next one may have to wait for it.');
+      pending = null;
+      remember();
+    } else {
       console.error(e);
-      say(e.message, true, e instanceof Quiet ? null : () => run(text, work));
+      const retry = e instanceof Quiet ? null : pending ? resume : running.again; // a job that goes on is not started twice
+      after = () => say(e.message, true, retry);
     }
   } finally {
     clearInterval(timer);
     running = null;
     el('progress').hidden = true;
+    after?.();
     refresh();
   }
 }
-const step = text => { el('progress-text').textContent = text; };
+function tick() {
+  const s = Math.max(0, (Date.now() - running.since) / 1000);
+  el('elapsed').textContent = s.toFixed(0) + ' s';
+  el('progress-note').textContent = { queued: 'Waiting for another job to finish.', waiting_for_gpu: 'Waiting for the graphics card, which is taken by other work.', unreachable: 'No connection to the service; still trying.' }[running.status]
+    ?? (s > 25 ? 'Slower than usual; the graphics card may be busy or the service is still loading.' : '');
+}
+const step = text => { el('progress-text').textContent = text; tick(); };
 function say(text, bad = false, again = null) {
   el('notice').hidden = !text;
   el('notice').classList.toggle('bad', bad);
@@ -65,8 +75,63 @@ async function put(next, keep, play) {
   await viewer.show(next.bytes, next.front || next.about.front, keep);
   model = next;
   document.body.classList.remove('empty');
+  remember();
   choose(play ?? (next.about.clips.length ? 0 : -1));
 }
+const canStrip = m => !!m.bare || !m.about.joints || m.about.removable;
+const bareOf = m => m.bare ??= !m.about.joints ? m.bytes : m.about.removable ? withoutSkeleton(m.bytes) : null;
+
+// ---- what a reload or a sleeping phone must not lose: which job is waited for, and whose result is on screen. The service keeps both.
+
+const KEY = 'flito';
+const facts = ({ name, prompts, rigSeed, front, opened, job, gone }) => ({ name, prompts, rigSeed, front, opened, job, gone });
+function remember() {
+  try { sessionStorage.setItem(KEY, JSON.stringify({ shown: model?.job ? facts(model) : null, pending })); } catch { /* private mode: a reload starts afresh */ }
+}
+function remembered() {
+  try { return JSON.parse(sessionStorage.getItem(KEY)) ?? {}; } catch { return {}; }
+}
+function expect(id, text, what) {
+  pending = { id, text, since: Date.now(), ...what };
+  remember();
+}
+async function arrival(signal) { // of the pending job's result
+  const { id, text, since } = pending;
+  running.since = Math.min(running.since, since);
+  step(text);
+  const status = s => { running.status = s; tick(); };
+  try {
+    const job = await api.finished(id, signal, status), bytes = await api.result(id, signal, () => status('unreachable'));
+    return { job, bytes };
+  } catch (e) {
+    if (!signal.aborted && !e.unreachable && !(e instanceof TypeError)) { pending = null; remember(); } // nothing more to wait for
+    throw e;
+  } finally { running.status = ''; }
+}
+function resume() {
+  const saved = remembered();
+  if (!saved.shown && !saved.pending) return;
+  run(saved.pending?.text ?? 'Bringing the character back', async signal => {
+    let missing = false;
+    if (!model && saved.shown) try {
+      let bytes = await api.result(saved.shown.job, signal, () => { running.status = 'unreachable'; tick(); });
+      for (const name of saved.shown.gone) bytes = withoutClip(bytes, describe(bytes).clips.indexOf(name));
+      pending = saved.pending;
+      await put({ ...saved.shown, bytes }, false);
+      for (const p of Object.values(model.prompts)) asked.set(p, (asked.get(p) ?? 0) + 1);
+    } catch (e) {
+      if (!e.lost) throw e;
+      missing = true;
+    }
+    running.status = '';
+    running.again = null; // what the job was started with is gone
+    pending = saved.pending;
+    remember();
+    if (pending) await STEPS[pending.step](signal);
+    else if (missing) say('The last character is no longer on the service.');
+  }, resume);
+}
+
 function choose(index) {
   current = index;
   viewer.play(index);
@@ -76,33 +141,60 @@ function choose(index) {
 const seed = () => Math.min(4294967295, Math.max(0, Math.trunc(+el('seed').value) || 0));
 const settings = m => ({ rig_seed: m.rigSeed, ...(m.front && { front: m.front }) });
 
-// Adds a skeleton and these motions; if the skeleton cannot be animated, only the skeleton.
-async function bring(m, bare, prompts, signal) {
-  if (!offered.rig) return { ...m, bytes: bare, bare, prompts: {} };
-  if (offered.animations && Object.keys(prompts).length) try {
-    return { ...m, bytes: await api.animate(bare, { ...settings(m), animations: prompts }, signal), bare, prompts };
-  } catch (e) {
-    if (!/cannot be animated/.test(e.reason)) throw e;
-    const bytes = await api.rig(bare, settings(m), signal);
-    say('This skeleton cannot be animated: ' + e.reason + '. Another skeleton may do better.');
-    return { ...m, bytes, bare, prompts: {} };
-  }
-  return { ...m, bytes: await api.rig(bare, settings(m), signal), bare, prompts: {} };
+// Adds a skeleton and these motions. Afterwards the clip called play is shown, null for the rest pose.
+async function bring(text, base, next, prompts, play, signal, more) {
+  const moving = offered.animations && Object.keys(prompts).length > 0, bare = bareOf(base);
+  const id = moving ? await api.animate(bare, { ...settings(next), animations: prompts }, signal) : await api.rig(bare, settings(next), signal);
+  expect(id, text, { step: 'moved', next: { ...facts(next), prompts: moving ? prompts : {}, job: id, gone: [] }, play, rigging: true, ...more });
+  await STEPS.moved(signal);
 }
+const firstMotions = signal => {
+  const text = 'Adding a skeleton and the first motions';
+  step(text);
+  return bring(text, model, model, FIRST, 'Walk', signal, { first: true });
+};
+
+// What to do when a job is done. After a reload there is nothing but `pending`, and the model if its job is still known.
+const STEPS = {
+  async shape(signal) {
+    const { next, matting } = pending, { job, bytes } = await arrival(signal);
+    if (image && job.cutout_url) await api.cutout(next.job, signal).then(b => setCutout(b, matting), () => {}); // only a preview
+    signal.throwIfAborted();
+    before = pending = null;
+    asked.clear();
+    await put({ ...next, bytes, bare: bytes }, false);
+    if (!offered.rig) return;
+    running.again = () => run('Adding a skeleton and the first motions', firstMotions);
+    await firstMotions(signal);
+  },
+  async moved(signal) {
+    const base = model, p = pending;
+    let bytes;
+    try { ({ bytes } = await arrival(signal)); } catch (e) {
+      if (!p.rigging || !base || !/cannot be animated/.test(e.reason)) throw e;
+      await bring(p.text, base, p.next, {}, null, signal, { another: p.another }); // then only the skeleton
+      say('This skeleton cannot be animated: ' + e.reason + '. Another skeleton may do better.');
+      return;
+    }
+    pending = null;
+    const { clips } = describe(bytes), at = p.play === null ? -1 : clips.indexOf(p.play);
+    await put({ ...p.next, bytes, bare: base?.bare }, !!base, at < 0 && p.play !== null && clips.length ? 0 : at);
+    before = p.another && base ? { ...base, undo: 'Back to the last skeleton' } : null;
+    if (p.prompt) { asked.set(p.prompt, p.times + 1); el('prompt').value = ''; }
+    if (p.first) {
+      for (const prompt of Object.values(model.prompts)) asked.set(prompt, 1);
+      if (matchMedia('(max-width: 760px)').matches) el('motion').scrollIntoView({ behavior: 'smooth' }); // else it is below the fold
+    }
+    if (p.lost?.length) say('The motions that came with the file fitted the old skeleton only and are gone: ' + p.lost.join(', ') + '.');
+  },
+};
 
 function make() {
-  const picked = image, matting = el('matting').value, chosen = seed();
-  run('Making the shape and its colours', async signal => {
-    const made = await api.generate(picked.blob, { seed: chosen, ...(matting && { matting }) }, signal);
-    if (made.cutout) setCutout(made.cutout, matting);
-    const m = { name: picked.name, bytes: made.model, bare: made.model, prompts: {}, rigSeed: chosen, front: '', opened: false };
-    before = null;
-    asked.clear();
-    await put(m, false);
-    step('Adding a skeleton and the first motions');
-    await put(await bring(m, m.bytes, FIRST, signal), true);
-    for (const p of Object.values(model.prompts)) asked.set(p, 1);
-    if (matchMedia('(max-width: 760px)').matches) el('motion').scrollIntoView({ behavior: 'smooth' }); // else it is below the fold
+  const picked = image, matting = el('matting').value, chosen = seed(), text = 'Making the shape and its colours';
+  run(text, async signal => {
+    const id = await api.generate(picked.blob, { seed: chosen, ...(matting && { matting }) }, signal);
+    expect(id, text, { step: 'shape', matting, next: { name: picked.name, prompts: {}, rigSeed: chosen, front: '', opened: false, job: id, gone: [] } });
+    await STEPS.shape(signal);
   });
 }
 
@@ -110,8 +202,8 @@ function open(file) {
   run('Opening ' + file.name, async () => {
     let next;
     try {
-      const bytes = await file.arrayBuffer(), about = describe(bytes);
-      next = { name: file.name.replace(/\.glb$/i, ''), bytes, bare: !about.joints ? bytes : about.removable ? withoutSkeleton(bytes) : null, prompts: {}, rigSeed: seed(), front: '', opened: true };
+      const bytes = await file.arrayBuffer();
+      next = { name: file.name.replace(/\.glb$/i, ''), bytes, prompts: {}, rigSeed: seed(), front: '', opened: true, job: null, gone: [] };
       await put(next, false);
     } catch (e) { throw new Quiet('This model cannot be opened. ' + e.message); }
     before = null;
@@ -130,13 +222,11 @@ function nameFor(prompt, taken) {
 }
 function addMotion(prompt) {
   const m = model, name = nameFor(prompt, m.about.clips), times = asked.get(prompt) ?? 0;
-  run(m.about.joints ? 'Animating' : 'Adding a skeleton and animating', async signal => {
-    const bytes = await api.animate(m.bytes, { ...settings(m), seed: 42 + times, animations: { [name]: prompt } }, signal);
-    const next = { ...m, bytes, prompts: { ...m.prompts, [name]: prompt } };
-    await put(next, true, describe(bytes).clips.indexOf(name));
-    asked.set(prompt, times + 1);
-    before = null;
-    el('prompt').value = '';
+  const text = m.about.joints ? 'Animating' : 'Adding a skeleton and animating';
+  run(text, async signal => {
+    const id = await api.animate(m.bytes, { ...settings(m), seed: 42 + times, animations: { [name]: prompt } }, signal);
+    expect(id, text, { step: 'moved', next: { ...facts(m), prompts: { ...m.prompts, [name]: prompt }, job: id, gone: [] }, play: name, prompt, times });
+    await STEPS.moved(signal);
   });
 }
 function removeClip(index) {
@@ -144,21 +234,15 @@ function removeClip(index) {
   delete prompts[name];
   run('Removing the motion', async () => {
     const at = current;
-    await put({ ...old, bytes: withoutClip(old.bytes, index), prompts }, true, at === index ? -1 : at > index ? at - 1 : at);
+    await put({ ...old, bytes: withoutClip(old.bytes, index), prompts, gone: [...old.gone, name] }, true, at === index ? -1 : at > index ? at - 1 : at);
     before = { ...old, undo: 'Put “' + name + '” back' };
   });
 }
 function rerig() {
-  const old = model, fresh = !old.about.joints;
+  const old = model, fresh = !old.about.joints, text = fresh ? 'Adding a skeleton' : 'Making another skeleton';
   const next = { ...old, rigSeed: fresh ? old.rigSeed : (old.rigSeed + 1) % 4294967296 };
-  run(fresh ? 'Adding a skeleton' : 'Making another skeleton', async signal => {
-    const at = old.about.clips[current], lost = old.about.clips.filter(c => !(c in old.prompts));
-    // The old motions belong to the old bones, so they are made again
-    const made = await bring(next, old.bare, old.prompts, signal), names = describe(made.bytes).clips;
-    await put(made, true, at === undefined ? -1 : Math.max(names.indexOf(at), names.length ? 0 : -1));
-    before = fresh ? null : { ...old, undo: 'Back to the last skeleton' };
-    if (!fresh && lost.length) say('The motions that came with the file fitted the old skeleton only and are gone: ' + lost.join(', ') + '.');
-  });
+  // The old motions belong to the old bones, so they are made again
+  run(text, signal => bring(text, old, next, old.prompts, old.about.clips[current] ?? null, signal, fresh ? {} : { another: true, lost: old.about.clips.filter(c => !(c in old.prompts)) }));
 }
 function undo() {
   const back = before;
@@ -240,9 +324,9 @@ function refresh() {
     return li;
   }));
   const bones = about.joints ? about.joints + ' bones' : '';
-  el('rig-info').textContent = !about.joints ? 'None yet. A motion adds one too.' : model.bare ? bones + '. If a part moves with the wrong bone, such as hair with an arm, try another.' : bones + ', as it came with the file.';
+  el('rig-info').textContent = !about.joints ? 'None yet. A motion adds one too.' : canStrip(model) ? bones + '. If a part moves with the wrong bone, such as hair with an arm, try another.' : bones + ', as it came with the file.';
   el('rerig').textContent = about.joints ? 'Try another skeleton' : 'Add a skeleton';
-  el('rerig').hidden = !model.bare || !offered.rig;
+  el('rerig').hidden = !canStrip(model) || !offered.rig;
   el('undo').hidden = !before;
   el('undo').textContent = before?.undo ?? '';
   el('front-label').hidden = !model.opened;
@@ -299,7 +383,7 @@ for (const [name, prompt] of Object.entries(IDEAS)) {
 }
 el('rerig').onclick = rerig;
 el('undo').onclick = undo;
-el('front').onchange = e => { model.front = e.target.value; viewer.setFront(model.front || model.about.front); };
+el('front').onchange = e => { model.front = e.target.value; remember(); viewer.setFront(model.front || model.about.front); };
 
 el('play').onclick = () => setPlaying(!isPlaying);
 el('speed').onchange = e => viewer.setSpeed(+e.target.value);
@@ -324,5 +408,6 @@ api.health().then(h => {
   const names = { ben3: 'BEN3 (cleaner edges)', rmbg: 'RMBG-2.0 (keeps loose hair)' };
   for (const m of h.runtime.matting ?? []) el('matting').add(new Option(names[m] ?? m, m));
   refresh();
-}, e => say(e.message, true, () => location.reload()));
+}, e => { if (!running) say(e.message, true, () => location.reload()); });
 refresh();
+resume();

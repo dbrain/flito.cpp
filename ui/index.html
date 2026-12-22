@@ -26,7 +26,7 @@
       <span class="spinner" aria-hidden="true"></span>
       <span class="grow"><span id="progress-text"></span> <span id="progress-note"></span></span>
       <span id="elapsed" aria-hidden="true"></span>
-      <button type="button" id="cancel">Cancel</button>
+      <button type="button" id="cancel">Stop waiting</button>
     </div>
     <div id="notice" role="alert" hidden>
       <span class="grow" id="notice-text"></span>
@@ -94,7 +94,7 @@
       <button type="button" id="undo" hidden>Undo</button>
     </div>
     <label id="front-label" hidden>The model looks along
-      <select id="front"><option value="">Automatic</option><option value="z">+Z (glTF standard)</option><option value="x">+X</option></select></label>
+      <select id="front"><option value="">Automatic</option><option value="z">+Z (glTF standard)</option><option value="-z">−Z</option><option value="x">+X</option><option value="-x">−X</option></select></label>
   </section>
 
   <section aria-labelledby="h-export" id="export" hidden>

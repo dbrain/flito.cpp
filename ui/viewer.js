@@ -5,7 +5,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 const SIZE = 1.8, CELL = 0.5; // every model is shown this large; the file keeps its own size
-const FRONT = { x: [1, 0], z: [0, 1], '-z': [0, -1] };
+const FRONT = { x: [1, 0], z: [0, 1], '-x': [-1, 0], '-z': [0, -1] };
 
 export function createViewer(box, onTime) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
