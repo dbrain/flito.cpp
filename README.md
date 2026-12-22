@@ -3,6 +3,8 @@
 One image -> textured, rigged, animated GLB. Native C++/CUDA on ggml, tuned for the RTX 3060. No Python at runtime.
 Plan and background: `/home/dbrain/handoffs/docker/flito/HANDOFF-flito-cpp-port.md`.
 
+The server has a web page at `/` (`ui/`): drop a photo, get a moving character, type motions, export.
+
 1. Matting, only if the image has no transparency or it is asked for: BEN3 (0.4 s, 0.40 GiB) or RMBG-2.0 (0.45 s, 0.43 GiB).
 2. Shape and colour (Apple's FLiTo): solid mesh -> 21k faces, unwrapped, 2048 px colour and normal maps: 4.4-4.6 s, 0.53 GiB.
 3. Optional skeleton and skinning weights (RigAnything): 0.35-0.65 s, 0.59-0.62 GiB, the peak of the whole run.
@@ -31,7 +33,9 @@ The 1-step model works the same way: convert without `--overlay` and pass `--ste
 
 Server (`docker build -t flito:latest -f docker/Dockerfile .`, or `build/flito-server`): the API is described at the top of
 `src/server.cpp`. It is the SPAR3D service's plus `animations`. Pass `--matte` (once per network; the first is the default), `--rig` and `--motion` for what they do.
-`/v1/matte` returns just the cut-out image. It gives the GPU back after 30 idle seconds.
+`/v1/matte` returns just the cut-out image and has knobs for the mask. Its networks always see 1024 x 1024, so VRAM doesn't depend on
+the image's size; RAM grows to about 2.5 GiB and time to 6 s at 100 megapixels, and more than 128 are refused.
+The GPU is given back after `--gpu-idle` seconds (30 by default), or when a scheduler asks: `/v1/gpu/status` and `/unload`.
 
 Checks against the PyTorch goldens (4-step in `/handoff/goldens4`, 1-step in `/handoff/goldens`):
 
@@ -64,5 +68,6 @@ Notes:
 - `gltf.cpp` writes our models and adds skeletons and clips to any .glb. `game_asset.cpp` is Paperworld's contract, for `/v1/image-to-rig`.
 - `rig_mesh.cpp` moves parts that lie far outside the limb they were given to (hair along an arm, a cape behind a leg) to what
   they hang from. `FLITO_KEEP_WEIGHTS=1` turns that off.
+- `png.cpp` compresses on all cores; `matte.cpp` cleans the edges in tiles, only where the mask is soft.
 - Custom CUDA lives in `src/*.cu`. `fill.cu` explains how hollow models are made solid.
 - Builds and runs happen in `flito-dev:builder`; the host has no cuBLAS.

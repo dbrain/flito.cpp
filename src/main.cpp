@@ -12,7 +12,7 @@ static const char * USAGE =
     "       flito --motion MOTION.gguf --glb rigged.glb --animate NAME=PROMPT --out moving.glb\n"
     "  [--steps 4] [--seed 42] [--cut-again] (matting even if the image has transparency) [--cutout cut.png] (also saves what matting made)\n"
     "  [--faces 21000] [--atlas 2048] [--no-photo] [--no-normal-map] [--hollow] [--full-mesh all_faces.glb] [--repeat N]\n"
-    "  [--front x|z] (where the model of --glb looks; x if flito made it, else z)";
+    "  [--front x|z|-x|-z] (where the model of --glb looks; known if flito made it, else z)";
 
 int main(int argc, char ** argv) try {
     setvbuf(stdout, nullptr, _IOLBF, 0);
@@ -31,7 +31,7 @@ int main(int argc, char ** argv) try {
         else if (a == "--animate") { const std::string p = next(); const size_t at = p.find('='); if (at == std::string::npos) throw std::runtime_error("--animate wants NAME=PROMPT"); o.animations.push_back({ p.substr(0, at), p.substr(at + 1) }); }
         else if (a == "--image") image = next();
         else if (a == "--glb") glb = next();
-        else if (a == "--front") { front = next(); if (front != "x" && front != "z") throw std::runtime_error("--front is x or z"); }
+        else if (a == "--front") { front = next(); front_named(front); }
         else if (a == "--out") out = next();
         else if (a == "--steps") o.steps = std::stoi(next());
         else if (a == "--seed") o.seed = o.rig_seed = o.motion.seed = std::stoull(next());
@@ -82,7 +82,7 @@ int main(int argc, char ** argv) try {
         if (glb.empty()) g = image_to_model(models, meter, photo, o, &r)[0];
         else {
             g = read_glb(given.data(), given.size());
-            move_model(models, meter, g, front.empty() ? front_of(g) : front == "x" ? Front::X : Front::Z, o, &r);
+            move_model(models, meter, g, front.empty() ? front_of(g) : front_named(front), o, &r);
         }
         const std::vector<uint8_t> bytes = glb_bytes(g);
         printf("%s  total %.2f s, peak %.2f GiB, %.1f MB\n", r.text.c_str(), r.seconds, r.peak_gib, bytes.size() / 1e6);

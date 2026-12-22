@@ -12,6 +12,7 @@ FROM nvidia/cuda:13.3.0-runtime-ubuntu24.04
 RUN apt-get update && apt-get install -y --no-install-recommends curl libgomp1 libstdc++6 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /build/flito-server /build/flito /usr/local/bin/
 COPY NOTICE /
+COPY ui /ui
 EXPOSE 8098
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s CMD curl -fsS http://127.0.0.1:8098/v1/health
-ENTRYPOINT ["flito-server", "--host", "0.0.0.0"]
+ENTRYPOINT ["flito-server", "--host", "0.0.0.0", "--ui", "/ui"]

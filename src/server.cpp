@@ -27,8 +27,10 @@
 //   the mask), mask_blur (pixels), invert, refine (false: leave the background's colour in soft edges), bg_mode ("alpha", or "color"
 //   for an opaque image on bg_color, "#rrggbb"), mask_only (true: the mask itself, in grey). The answer's X-Matting and X-Seconds
 //   headers say which network did it and how long it took.
-// /v1/rig and /v1/animate know: rig_seed, seed, animations, front ("x" or "z": where the model looks; the default is x for models
-//   made here and z, as glTF has it, for others).
+// /v1/rig and /v1/animate know: rig_seed, seed, animations, front ("x", "z", "-x" or "-z": where the model looks; the
+//   default is right for models made here and z, as glTF has it, for others).
+// With ?wait=0 those that answer with a file answer with a job right away instead, as /v1/image-to-rig does.
+// GET / is a web page for all of this, if --ui DIR was passed.
 // The GPU is given back completely after --gpu-idle seconds without work, the RAM after --ram-idle.
 #include "game_asset.hpp"
 #include "matte.hpp"
@@ -388,10 +390,9 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
     if (kind != Job::Kind::Model) try { check_image(j->image.data(), j->image.size()); } catch (const std::exception & e) { throw BadRequest(e.what()); }
     if (kind == Job::Kind::Model) {
         const std::string front = field<std::string>(r, "front", "");
-        if (!front.empty() && front != "x" && front != "z") throw BadRequest("front must be x or z");
         try {
             j->given = read_glb(j->image.data(), j->image.size());
-            j->front = front.empty() ? front_of(j->given) : front == "x" ? Front::X : Front::Z;
+            j->front = front.empty() ? front_of(j->given) : front_named(front);
             o.rig = !has_skeleton(j->given);
             if (o.rig) surface(j->given, j->front); else if (moves.empty()) throw BadRequest("the model already has a skeleton and no animations were asked for");
             else read_skeleton(j->given, j->front);
@@ -414,7 +415,7 @@ httplib::Server * g_http = nullptr;
 int main(int argc, char ** argv) try {
     setvbuf(stdout, nullptr, _IOLBF, 0);
     Service s;
-    std::string host = "127.0.0.1";
+    std::string host = "127.0.0.1", ui;
     int port = 8098;
     bool preload = false;
     for (int i = 1; i < argc; i++) {
@@ -425,6 +426,7 @@ int main(int argc, char ** argv) try {
         else if (a == "--rig") s.rig = next();
         else if (a == "--motion") s.motion = next();
         else if (a == "--host") host = next();
+        else if (a == "--ui") ui = next();
         else if (a == "--port") port = std::stoi(next());
         else if (a == "--steps") s.steps = std::stoi(next());
         else if (a == "--gpu-idle") s.gpu_idle = std::stoi(next());
@@ -432,7 +434,7 @@ int main(int argc, char ** argv) try {
         else if (a == "--min-free") s.min_free_gib = std::stod(next());
         else if (a == "--wait-for-gpu") s.wait_for_gpu = std::stoi(next());
         else if (a == "--preload") preload = true;
-        else throw std::runtime_error("unknown option " + a + "\nusage: flito-server --model X.gguf [--matte MATTE.gguf]... [--rig RIG.gguf] [--motion MOTION.gguf]\n  [--host 127.0.0.1] [--port 8098] [--steps 4] [--preload]\n"
+        else throw std::runtime_error("unknown option " + a + "\nusage: flito-server --model X.gguf [--matte MATTE.gguf]... [--rig RIG.gguf] [--motion MOTION.gguf]\n  [--host 127.0.0.1] [--port 8098] [--ui DIR] [--steps 4] [--preload]\n"
             "  [--gpu-idle 30] [--ram-idle 900] (seconds, 0 = never) [--min-free 1.0] (GiB) [--wait-for-gpu 60] (seconds)");
     }
     if (s.model.empty()) throw std::runtime_error("--model is required");
@@ -469,9 +471,14 @@ int main(int argc, char ** argv) try {
         const json d = s.describe(j);
         send(p, !wait ? 202 : d["status"] == "completed" ? 200 : 500, d);
     });
+    auto later = [&](const httplib::Request & q, httplib::Response & p, const JobPtr & j) { // answers with the job if the client won't wait for it
+        if (q.get_param_value("wait") != "0") return false;
+        send(p, 202, s.describe(j));
+        return true;
+    };
     http.Post("/v1/generate", [&](const httplib::Request & q, httplib::Response & p) {
         const JobPtr j = submit(q, p);
-        if (!j) return;
+        if (!j || later(q, p, j)) return;
         s.wait(j);
         if (j->status == "completed") model(p, j->glb[0], j->id);
         else send(p, 500, s.describe(j));
@@ -493,7 +500,7 @@ int main(int argc, char ** argv) try {
     for (const bool animate : { false, true })
         http.Post(animate ? "/v1/animate" : "/v1/rig", [&, animate](const httplib::Request & q, httplib::Response & p) {
             const JobPtr j = submit(q, p, Job::Kind::Model, false);
-            if (!j) return;
+            if (!j || later(q, p, j)) return;
             s.wait(j);
             if (j->status == "completed") model(p, j->glb[0], j->id);
             else send(p, 500, s.describe(j));
@@ -521,6 +528,7 @@ int main(int argc, char ** argv) try {
     });
     http.set_error_handler([&](const httplib::Request &, httplib::Response & p) { if (p.body.empty()) send(p, p.status, { {"error", p.status == 404 ? "not_found" : "bad_request"} }); });
 
+    if (!ui.empty() && !http.set_mount_point("/", ui)) throw std::runtime_error("no directory " + ui);
     g_http = &http;
     signal(SIGTERM, [](int) { g_http->stop(); });
     signal(SIGINT,  [](int) { g_http->stop(); });

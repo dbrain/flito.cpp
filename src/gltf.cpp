@@ -59,11 +59,22 @@ Quat rotation(const M4 & m) { // its scale left out
 }
 
 // glTF is y up, the decoder z up and looking along +x.
-V3d to_gl(const V3d & p, Front f) { return f == Front::X ? V3d { p[0], p[2], -p[1] } : V3d { p[1], p[2], p[0] }; }
+V3d to_gl(const V3d & p, Front f) {
+    switch (f) {
+        case Front::X:      return { p[0], p[2], -p[1] };
+        case Front::MinusX: return { -p[0], p[2], p[1] };
+        case Front::MinusZ: return { -p[1], p[2], -p[0] };
+        default:            return { p[1], p[2], p[0] };
+    }
+}
 V3d to_gl(const std::array<float, 3> & p, Front f) { return to_gl(V3d { p[0], p[1], p[2] }, f); }
 std::array<float, 3> from_gl(const V3d & p, Front f) {
-    if (f == Front::X) return { (float) p[0], (float) -p[2], (float) p[1] };
-    return { (float) p[2], (float) p[0], (float) p[1] };
+    switch (f) {
+        case Front::X:      return { (float) p[0], (float) -p[2], (float) p[1] };
+        case Front::MinusX: return { (float) -p[0], (float) p[2], (float) p[1] };
+        case Front::MinusZ: return { (float) -p[2], (float) -p[0], (float) p[1] };
+        default:            return { (float) p[2], (float) p[0], (float) p[1] };
+    }
 }
 
 const json & at(const json & list, int64_t i, const char * what) {
@@ -254,7 +265,16 @@ Gltf model_gltf(const LowPoly & m, const Textures & t) {
 
 Front front_of(const Gltf & g) {
     const json asset = g.doc.value("asset", json::object());
-    return asset.value("generator", "") == "flito.cpp" ? Front::X : Front::Z;
+    if (asset.value("generator", "") != "flito.cpp") return Front::Z;
+    for (const json & n : part(g.doc, "nodes")) if (n.value("extras", json::object()).value("forward_axis", "") == "-Z") return Front::MinusZ; // game_asset.cpp turned it
+    return Front::X;
+}
+Front front_named(const std::string & name) {
+    if (name == "x") return Front::X;
+    if (name == "z") return Front::Z;
+    if (name == "-x") return Front::MinusX;
+    if (name == "-z") return Front::MinusZ;
+    throw std::runtime_error("front must be x, z, -x or -z");
 }
 bool has_skeleton(const Gltf & g) { return !part(g.doc, "skins").empty(); }
 
