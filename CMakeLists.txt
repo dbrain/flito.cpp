@@ -1,0 +1,56 @@
+cmake_minimum_required(VERSION 3.24)
+project(flito LANGUAGES C CXX)
+
+if (NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CUDA_STANDARD 17)
+# sm_86 = RTX 3060, the only card this is tuned and checked on.
+set(CMAKE_CUDA_ARCHITECTURES 86 CACHE STRING "CUDA architectures")
+enable_language(CUDA)
+find_package(CUDAToolkit REQUIRED)
+find_package(OpenMP REQUIRED COMPONENTS CXX)
+
+set(GGML_CUDA ON CACHE BOOL "" FORCE)
+set(GGML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+add_subdirectory(ggml)
+
+add_library(flito STATIC
+    src/gpu.cpp src/weights.cpp src/graph.cpp src/image.cpp src/generator.cpp
+    src/voxel_structure.cpp src/voxel_queries.cpp src/mesh_queries.cpp src/mesh_clean.cpp src/glb.cpp
+    src/occupancy.cu src/splats.cu src/mesh_upsample.cu src/fill.cu src/flexicubes.cu
+    src/pipeline.cpp src/lowpoly.cpp src/texture.cu src/model_glb.cpp src/jpeg.cpp
+    thirdparty/xatlas.cpp thirdparty/meshoptimizer/src/simplifier.cpp thirdparty/meshoptimizer/src/allocator.cpp
+    src/gpu_weights.cpp src/networks.cu src/rmbg.cu src/ben3.cu src/matte.cpp src/rig.cu src/rig_mesh.cpp src/motion_net.cu src/motion.cpp src/attention_32.cu src/attention_64.cu src/attention_128.cu)
+# FlashAttention's kernels, without PyTorch: src/shim stands in for the three headers they include from it.
+set(FA thirdparty/flash_attention/csrc)
+set_source_files_properties(src/attention_32.cu src/attention_64.cu src/attention_128.cu PROPERTIES
+    INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/src/shim;${CMAKE_SOURCE_DIR}/${FA}/flash_attn/src;${CMAKE_SOURCE_DIR}/${FA}/flash_attn;${CMAKE_SOURCE_DIR}/${FA}/cutlass/include"
+    COMPILE_OPTIONS "--expt-relaxed-constexpr;--expt-extended-lambda;-w")
+target_include_directories(flito PUBLIC src PRIVATE thirdparty thirdparty/meshoptimizer/src)
+set_source_files_properties(thirdparty/xatlas.cpp PROPERTIES COMPILE_OPTIONS -w)
+target_link_libraries(flito PUBLIC ggml CUDA::cudart_static CUDA::cublas CUDA::cufft CUDA::nvml CUDA::nvjpeg OpenMP::OpenMP_CXX)
+target_compile_options(flito PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
+
+add_executable(flito-cli src/main.cpp)
+set_target_properties(flito-cli PROPERTIES OUTPUT_NAME flito)
+target_link_libraries(flito-cli PRIVATE flito)
+add_executable(flito-server src/server.cpp)
+target_include_directories(flito-server PRIVATE thirdparty)
+target_link_libraries(flito-server PRIVATE flito)
+add_executable(flito-mesh src/mesh_main.cpp)
+target_link_libraries(flito-mesh PRIVATE flito)
+add_executable(flito-check src/check_main.cpp)
+target_link_libraries(flito-check PRIVATE flito)
+add_executable(flito-rig-check src/rig_check_main.cpp)
+target_link_libraries(flito-rig-check PRIVATE flito)
+add_executable(flito-motion-check src/motion_check_main.cpp)
+target_include_directories(flito-motion-check PRIVATE thirdparty)
+target_link_libraries(flito-motion-check PRIVATE flito)
+add_executable(flito-matte-check src/matte_check_main.cpp)
+target_link_libraries(flito-matte-check PRIVATE flito)
+add_executable(npy-compare src/npy_compare.cpp)

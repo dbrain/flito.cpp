@@ -1,0 +1,434 @@
+// flito-server: image -> model over HTTP, one job at a time. Speaks the SPAR3D service's API, so a client of that only needs
+// another address:
+//   GET  /v1/health
+//   POST /v1/image-to-rig[?wait=1]   multipart: "request" (JSON, optional) + "image", or the image as the body -> job
+//   GET  /v1/jobs/ID, /v1/jobs/ID/result, /v1/jobs/ID/lod/1, /v1/jobs/ID/lod/2
+//   GET  /v1/metrics
+// and also
+//   POST /v1/generate                same input -> the .glb itself
+//   POST /v1/matte                   same input -> the image without its background, a .png
+//   POST /v1/load, /v1/unload        weights in RAM and the GPU, now
+// Request fields: seed, steps, faces, atlas, texture_mode ("generated" = no photo), normal_map, fill, generate_lods, gpu,
+//   rig (true: a skeleton and skinning weights), rig_seed,
+//   animations ({"walk": "An object walks forward."}: clips of two seconds, by name; they turn rig on).
+//   matting ("rmbg" or "ben3", whichever --matte files were passed; the first one is the default).
+// An image without transparency has its background removed first; naming a matting model does that to any image. What needs a
+// model that was not passed is refused.
+// The GPU is given back completely after --gpu-idle seconds without work, the RAM after --ram-idle.
+#include "matte.hpp"
+#include "pipeline.hpp"
+#include "httplib.h"
+#include "json.hpp"
+#include <algorithm>
+#include <condition_variable>
+#include <csignal>
+#include <deque>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <random>
+
+using nlohmann::json;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+
+struct BadRequest : std::runtime_error { using std::runtime_error::runtime_error; };
+
+double unix_time() { return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+
+struct Job {
+    std::string id, status = "queued", error;
+    std::string image; // encoded, dropped when done
+    PipelineOptions options;
+    std::string matting; // which network, "" for none
+    bool matte_only = false;
+    std::vector<uint8_t> png;
+    json echo;         // request fields as understood
+    double created = unix_time(), updated = created, started = 0, completed = 0;
+    std::vector<std::vector<uint8_t>> glb;
+    PipelineReport report;
+    bool finished() const { return status == "completed" || status == "failed"; }
+};
+using JobPtr = std::shared_ptr<Job>;
+
+class Service {
+public:
+    std::string model, rig, motion, gpu;
+    std::vector<std::pair<std::string, std::string>> mattes; // name, file
+    double min_free_gib = 1.0;
+    int gpu_idle = 30, ram_idle = 900, wait_for_gpu = 60, steps = 4;
+    static constexpr size_t QUEUE = 16, KEEP = 32; // finished jobs stay fetchable until this many newer ones
+
+    std::vector<std::string> matte_names() const { std::vector<std::string> n; for (auto & m : mattes) n.push_back(m.first); return n; }
+    void start() { worker_ = std::thread([this] { work(); }); }
+    void stop() {
+        { std::lock_guard<std::mutex> l(m_); stop_ = true; }
+        wake_.notify_all();
+        changed_.notify_all();
+        if (worker_.joinable()) worker_.join();
+    }
+
+    JobPtr submit(JobPtr j) { // null when the queue is full
+        std::lock_guard<std::mutex> l(m_);
+        if (stop_ || queue_.size() >= QUEUE) return nullptr;
+        static std::mt19937_64 rng { std::random_device {}() };
+        char id[33];
+        snprintf(id, sizeof id, "%016llx%016llx", (unsigned long long) rng(), (unsigned long long) rng());
+        j->id = id;
+        jobs_[j->id] = j;
+        order_.push_back(j->id);
+        for (size_t i = 0; order_.size() > KEEP && i < order_.size();) {
+            if (jobs_[order_[i]]->finished()) { jobs_.erase(order_[i]); order_.erase(order_.begin() + i); } else i++;
+        }
+        queue_.push_back(j);
+        accepted_++;
+        wake_.notify_all();
+        return j;
+    }
+    void wait(const JobPtr & j) { std::unique_lock<std::mutex> l(m_); changed_.wait(l, [&] { return j->finished() || stop_; }); }
+    JobPtr find(const std::string & id) { std::lock_guard<std::mutex> l(m_); auto i = jobs_.find(id); return i == jobs_.end() ? nullptr : i->second; }
+
+    // Asks the worker to load or unload and waits until it has. Returns the error, if any.
+    std::string control(bool load) {
+        std::unique_lock<std::mutex> l(m_);
+        const long ticket = ++asked_;
+        want_load_ = load;
+        wake_.notify_all();
+        changed_.wait(l, [&] { return done_ >= ticket || stop_; });
+        return control_error_;
+    }
+
+    json describe(const JobPtr & j) {
+        std::lock_guard<std::mutex> l(m_);
+        json r = j->echo;
+        r["id"] = j->id; r["status"] = j->status; r["created_at"] = j->created; r["updated_at"] = j->updated;
+        if (j->started) r["started_at"] = j->started;
+        if (!j->error.empty()) r["error"] = j->error;
+        if (j->status == "completed") {
+            const std::string base = "/v1/jobs/" + j->id;
+            r["completed_at"] = j->completed;
+            r["worker_wall_seconds"] = j->report.seconds;
+            if (j->matte_only) return r;
+            r["output_bytes"] = j->glb[0].size();
+            r["result_url"] = base + "/result";
+            r["lod_result_urls"] = json::array();
+            for (size_t i = 1; i < j->glb.size(); i++) r["lod_result_urls"].push_back(base + "/lod/" + std::to_string(i));
+            r["metadata"] = { {"generator", "flito.cpp"}, {"seconds", j->report.seconds}, {"faces", j->report.faces[0]}, {"steps", j->options.steps},
+                              {"rigged", j->options.rig}, {"background_removed", j->report.matted} };
+            if (j->options.rig) r["metadata"]["joints"] = j->report.joints;
+            if (j->report.peak_gib > 0) r["metadata"]["peak_vram_gib"] = j->report.peak_gib;
+            if (j->glb.size() > 1) r["metadata"]["lod_faces"] = std::vector<int>(j->report.faces.begin() + 1, j->report.faces.end());
+        }
+        return r;
+    }
+    json health() {
+        std::lock_guard<std::mutex> l(m_);
+        return { {"status", "ok"}, {"gpu_uuid", gpu}, {"gpus", { gpu }}, {"queue_depth", queue_.size()}, {"busy", busy_},
+                 {"loaded", in_ram_}, {"on_gpu", on_gpu_}, {"runtime", { {"engine", "flito.cpp"}, {"model", model}, {"steps", steps}, {"matting", matte_names()}, {"rig", !rig.empty()}, {"animations", !motion.empty()} }} };
+    }
+    json metrics() {
+        std::lock_guard<std::mutex> l(m_);
+        return { {"accepted", accepted_}, {"completed", completed_}, {"failed", failed_}, {"worker_wall_seconds_total", wall_}, {"queue_depth", queue_.size()} };
+    }
+
+private:
+    void set(const JobPtr & j, const char * status) {
+        std::lock_guard<std::mutex> l(m_);
+        j->status = status;
+        j->updated = unix_time();
+        changed_.notify_all();
+    }
+    std::vector<Weights *> all() {
+        std::vector<Weights *> v;
+        for (Weights * w : { file_.get(), rig_file_.get(), motion_file_.get() }) if (w) v.push_back(w);
+        for (auto & m : matte_files_) v.push_back(m.second.get());
+        return v;
+    }
+    void load_ram() {
+        if (file_) return;
+        const auto t = Clock::now();
+        file_ = std::make_unique<Weights>(model);
+        for (auto & m : mattes) matte_files_[m.first] = std::make_unique<Weights>(m.second);
+        if (!rig.empty()) rig_file_ = std::make_unique<Weights>(rig);
+        if (!motion.empty()) motion_file_ = std::make_unique<Weights>(motion);
+        printf("weights read in %.1f s\n", std::chrono::duration<double>(Clock::now() - t).count());
+        std::lock_guard<std::mutex> l(m_);
+        in_ram_ = true;
+    }
+    void load_gpu() {
+        load_ram();
+        file_->arrange();
+        for (Weights * w : all()) w->pin();
+        std::lock_guard<std::mutex> l(m_);
+        on_gpu_ = true;
+    }
+    void release_gpu() { // the CUDA context too
+        for (Weights * w : all()) w->unpin();
+        if (!on_gpu_) return;
+        CUDA_CHECK(cudaDeviceReset());
+        printf("GPU released\n");
+        std::lock_guard<std::mutex> l(m_);
+        on_gpu_ = false;
+    }
+    void release_ram() {
+        release_gpu();
+        if (!file_) return;
+        file_.reset(); matte_files_.clear(); rig_file_.reset(); motion_file_.reset();
+        printf("weights released\n");
+        std::lock_guard<std::mutex> l(m_);
+        in_ram_ = false;
+    }
+    void run(const JobPtr & j) {
+        for (const auto t = Clock::now(); !on_gpu_ && meter_.free_gib() < min_free_gib;) {
+            if (Clock::now() - t > std::chrono::seconds(wait_for_gpu)) throw std::runtime_error("gpu_busy_timeout: less than " + std::to_string(min_free_gib) + " GiB of VRAM free");
+            if (j->status != "waiting_for_gpu") set(j, "waiting_for_gpu");
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        }
+        set(j, "running");
+        Image image = decode_image(j->image.data(), j->image.size());
+        load_gpu();
+        const Weights * matte = j->matting.empty() ? nullptr : matte_files_.at(j->matting).get();
+        if (j->matte_only) {
+            const auto t = Clock::now();
+            keep_gpu_pool();
+            cut_out(*matte, image);
+            trim_gpu_pool();
+            std::vector<uint8_t> png = encode_png(image);
+            std::lock_guard<std::mutex> l(m_);
+            j->png = std::move(png);
+            j->report.seconds = std::chrono::duration<double>(Clock::now() - t).count();
+            return;
+        }
+        PipelineReport r;
+        std::vector<std::vector<uint8_t>> glb = image_to_glb({ file_.get(), matte, rig_file_.get(), motion_file_.get() }, meter_, image, j->options, &r);
+        printf("%s  job %s: %.2f s\n", r.text.c_str(), j->id.c_str(), r.seconds);
+        std::lock_guard<std::mutex> l(m_);
+        j->glb = std::move(glb);
+        r.cutout = {};
+        j->report = std::move(r);
+    }
+    void work() {
+        auto last = Clock::now();
+        while (true) {
+            JobPtr j;
+            long ticket = 0;
+            bool load = false;
+            {
+                std::unique_lock<std::mutex> l(m_);
+                wake_.wait_for(l, std::chrono::seconds(1), [&] { return stop_ || !queue_.empty() || asked_ > done_; });
+                if (stop_) break;
+                if (asked_ > done_) { ticket = asked_; load = want_load_; }
+                else if (!queue_.empty()) { j = queue_.front(); queue_.pop_front(); busy_ = true; j->started = unix_time(); }
+            }
+            try {
+                if (ticket) { if (load) load_gpu(); else release_ram(); last = Clock::now(); }
+                else if (j) run(j);
+                else {
+                    const auto idle = Clock::now() - last;
+                    if (ram_idle > 0 && idle > std::chrono::seconds(ram_idle)) release_ram();
+                    else if (gpu_idle > 0 && idle > std::chrono::seconds(gpu_idle)) release_gpu();
+                }
+                finish(ticket, j, "");
+            } catch (const std::exception & e) {
+                fprintf(stderr, "error: %s\n", e.what());
+                finish(ticket, j, e.what());
+            }
+            if (j) last = Clock::now();
+        }
+        try { release_ram(); } catch (const std::exception & e) { fprintf(stderr, "error: %s\n", e.what()); }
+    }
+    void finish(long ticket, const JobPtr & j, const std::string & error) {
+        std::lock_guard<std::mutex> l(m_);
+        if (ticket) { done_ = ticket; control_error_ = error; }
+        if (j) {
+            busy_ = false;
+            j->image.clear(); j->image.shrink_to_fit();
+            j->error = error;
+            j->status = error.empty() ? "completed" : "failed";
+            j->updated = j->completed = unix_time();
+            (error.empty() ? completed_ : failed_)++;
+            if (error.empty()) wall_ += j->report.seconds;
+        }
+        changed_.notify_all();
+    }
+
+    VramMeter meter_;
+    std::map<std::string, std::unique_ptr<Weights>> matte_files_;
+    std::unique_ptr<Weights> file_, rig_file_, motion_file_; // worker only, like the CUDA context
+    std::mutex m_;
+    std::condition_variable wake_, changed_;
+    std::deque<JobPtr> queue_;
+    std::map<std::string, JobPtr> jobs_;
+    std::deque<std::string> order_;
+    std::thread worker_;
+    std::string control_error_;
+    long asked_ = 0, done_ = 0, accepted_ = 0, completed_ = 0, failed_ = 0;
+    double wall_ = 0;
+    bool stop_ = false, busy_ = false, in_ram_ = false, on_gpu_ = false, want_load_ = false;
+};
+
+template <class T> T field(const json & r, const char * name, T otherwise) {
+    const auto i = r.find(name);
+    if (i == r.end() || i->is_null()) return otherwise;
+    try { return i->get<T>(); } catch (const json::exception &) { throw BadRequest(std::string(name) + " has the wrong type"); }
+}
+int within(int v, int lo, int hi, const char * name) {
+    if (v < lo || v > hi) throw BadRequest(std::string(name) + " must be " + std::to_string(lo) + " to " + std::to_string(hi));
+    return v;
+}
+
+JobPtr parse(const Service & s, const httplib::Request & q) {
+    auto j = std::make_shared<Job>();
+    json r = json::object();
+    if (q.is_multipart_form_data()) {
+        if (q.form.has_file("image")) j->image = q.form.get_file("image").content;
+        else if (q.form.has_field("image")) j->image = q.form.get_field("image");
+        else throw BadRequest("multipart requires an `image` part");
+        std::string text = q.form.has_field("request") ? q.form.get_field("request") : q.form.has_file("request") ? q.form.get_file("request").content : "";
+        if (!text.empty()) r = json::parse(text, nullptr, false);
+    } else j->image = q.body;
+    if (!r.is_object()) throw BadRequest("`request` must be a JSON object");
+    if (j->image.empty()) throw BadRequest("empty_image");
+    const std::string gpu = field<std::string>(r, "gpu", s.gpu), mode = field<std::string>(r, "texture_mode", "project_front");
+    if (gpu != s.gpu) throw BadRequest("gpu must be " + s.gpu);
+    if (mode != "generated" && mode != "project_front" && mode != "two_sided_mirror") throw BadRequest("texture_mode must be generated, project_front, or two_sided_mirror");
+    PipelineOptions & o = j->options;
+    o.seed = field<uint64_t>(r, "seed", o.seed);
+    o.steps = within(field(r, "steps", s.steps), 1, 16, "steps");
+    o.faces = within(field(r, "faces", o.faces), 500, 200000, "faces");
+    o.fill = field(r, "fill", o.fill);
+    o.texture.atlas = within(field(r, "atlas", o.texture.atlas), 256, 4096, "atlas");
+    o.texture.normals = field(r, "normal_map", o.texture.normals);
+    o.texture.photo = mode != "generated"; // the model makes a real back, so there is nothing to mirror
+    j->matting = field<std::string>(r, "matting", "");
+    o.cut_again = !j->matting.empty();
+    if (j->matting.empty() && !s.mattes.empty()) j->matting = s.mattes[0].first;
+    const auto names = s.matte_names();
+    if (o.cut_again && std::find(names.begin(), names.end(), j->matting) == names.end()) throw BadRequest("this server has no matting model called " + j->matting);
+    o.rig = field(r, "rig", false);
+    o.rig_seed = field<uint64_t>(r, "rig_seed", o.seed);
+    o.motion.seed = o.seed;
+    const json moves = field(r, "animations", json::object());
+    if (!moves.is_object() || moves.size() > 16) throw BadRequest("animations must be an object of up to 16 prompts by name");
+    for (const auto & [name, prompt] : moves.items()) {
+        if (name.empty() || name.size() > 64 || !prompt.is_string() || prompt.get<std::string>().empty() || prompt.get<std::string>().size() > 300)
+            throw BadRequest("animations: names of 1 to 64 and prompts of 1 to 300 characters");
+        o.animations.push_back({ name, prompt });
+        o.rig = true;
+    }
+    if (o.rig && s.rig.empty()) throw BadRequest("this server was started without --rig");
+    if (!moves.empty() && s.motion.empty()) throw BadRequest("this server was started without --motion");
+    const bool lods = field(r, "generate_lods", false);
+    if (lods) o.lods = { o.faces / 2, o.faces / 4 };
+    j->echo = { {"seed", o.seed}, {"steps", o.steps}, {"faces", o.faces}, {"atlas", o.texture.atlas}, {"texture_mode", mode},
+                {"normal_map", o.texture.normals}, {"fill", o.fill}, {"generate_lods", lods}, {"rig", o.rig}, {"rig_seed", o.rig_seed}, {"animations", moves}, {"matting", j->matting}, {"gpu", gpu} };
+    return j;
+}
+
+httplib::Server * g_http = nullptr;
+
+} // namespace
+
+int main(int argc, char ** argv) try {
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+    Service s;
+    std::string host = "127.0.0.1";
+    int port = 8098;
+    bool preload = false;
+    for (int i = 1; i < argc; i++) {
+        const std::string a = argv[i];
+        auto next = [&] { if (++i >= argc) throw std::runtime_error(a + " needs a value"); return std::string(argv[i]); };
+        if (a == "--model") s.model = next();
+        else if (a == "--matte") { const std::string f = next(); s.mattes.push_back({ matte_name(Weights(f)), f }); }
+        else if (a == "--rig") s.rig = next();
+        else if (a == "--motion") s.motion = next();
+        else if (a == "--host") host = next();
+        else if (a == "--port") port = std::stoi(next());
+        else if (a == "--steps") s.steps = std::stoi(next());
+        else if (a == "--gpu-idle") s.gpu_idle = std::stoi(next());
+        else if (a == "--ram-idle") s.ram_idle = std::stoi(next());
+        else if (a == "--min-free") s.min_free_gib = std::stod(next());
+        else if (a == "--wait-for-gpu") s.wait_for_gpu = std::stoi(next());
+        else if (a == "--preload") preload = true;
+        else throw std::runtime_error("unknown option " + a + "\nusage: flito-server --model X.gguf [--matte MATTE.gguf]... [--rig RIG.gguf] [--motion MOTION.gguf]\n  [--host 127.0.0.1] [--port 8098] [--steps 4] [--preload]\n"
+            "  [--gpu-idle 30] [--ram-idle 900] (seconds, 0 = never) [--min-free 1.0] (GiB) [--wait-for-gpu 60] (seconds)");
+    }
+    if (s.model.empty()) throw std::runtime_error("--model is required");
+    for (const std::string & f : { s.model, s.rig, s.motion }) if (!f.empty() && !std::ifstream(f)) throw std::runtime_error("cannot read " + f);
+    if (!s.motion.empty() && s.rig.empty()) throw std::runtime_error("--motion needs --rig");
+    const char * v = getenv("CUDA_VISIBLE_DEVICES");
+    s.gpu = v ? std::string(v).substr(0, std::string(v).find(',')) : "0";
+
+    httplib::Server http;
+    http.set_payload_max_length(64 << 20);
+    http.set_read_timeout(30);
+    auto send = [](httplib::Response & p, int status, const json & j) { p.status = status; p.set_content(j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json"); };
+    auto model = [](httplib::Response & p, const std::vector<uint8_t> & b, const std::string & name) {
+        p.set_header("Content-Disposition", "attachment; filename=\"" + name + ".glb\"");
+        p.set_content((const char *) b.data(), b.size(), "model/gltf-binary");
+    };
+    auto submit = [&](const httplib::Request & q, httplib::Response & p, bool matte_only = false) -> JobPtr { // answers itself and returns null on failure
+        try {
+            const JobPtr asked = parse(s, q);
+            asked->matte_only = matte_only;
+            if (matte_only && asked->matting.empty()) throw BadRequest("this server was started without --matte");
+            if (JobPtr j = s.submit(asked)) return j;
+            send(p, 503, { {"error", "queue_full"} });
+        } catch (const BadRequest & e) { send(p, 400, { {"error", e.what()} }); }
+        return nullptr;
+    };
+    http.Get("/v1/health", [&](const httplib::Request &, httplib::Response & p) { send(p, 200, s.health()); });
+    http.Get("/health",    [&](const httplib::Request &, httplib::Response & p) { send(p, 200, s.health()); });
+    http.Get("/v1/metrics", [&](const httplib::Request &, httplib::Response & p) { send(p, 200, s.metrics()); });
+    http.Post("/v1/image-to-rig", [&](const httplib::Request & q, httplib::Response & p) {
+        const JobPtr j = submit(q, p);
+        if (!j) return;
+        const bool wait = q.get_param_value("wait") == "1";
+        if (wait) s.wait(j);
+        const json d = s.describe(j);
+        send(p, !wait ? 202 : d["status"] == "completed" ? 200 : 500, d);
+    });
+    http.Post("/v1/generate", [&](const httplib::Request & q, httplib::Response & p) {
+        const JobPtr j = submit(q, p);
+        if (!j) return;
+        s.wait(j);
+        if (j->status == "completed") model(p, j->glb[0], j->id);
+        else send(p, 500, s.describe(j));
+    });
+    http.Post("/v1/matte", [&](const httplib::Request & q, httplib::Response & p) {
+        const JobPtr j = submit(q, p, true);
+        if (!j) return;
+        s.wait(j);
+        if (j->status == "completed") p.set_content((const char *) j->png.data(), j->png.size(), "image/png");
+        else send(p, 500, s.describe(j));
+    });
+    http.Get(R"(/v1/jobs/([0-9a-f]{32})(?:/(result|lod/[12]))?)", [&](const httplib::Request & q, httplib::Response & p) {
+        const JobPtr j = s.find(q.matches[1]);
+        if (!j) return send(p, 404, { {"error", "job_not_found"} });
+        const json d = s.describe(j);
+        const std::string what = q.matches[2];
+        if (what.empty()) return send(p, 200, d);
+        if (d["status"] != "completed" || j->matte_only) return send(p, 409, { {"error", "result_not_ready"} });
+        const size_t n = what == "result" ? 0 : what.back() - '0';
+        if (n >= j->glb.size()) return send(p, 404, { {"error", "lod_not_available"} });
+        model(p, j->glb[n], j->id + (n ? ".lod" + std::to_string(n) : ""));
+    });
+    for (const bool load : { true, false })
+        http.Post(load ? "/v1/load" : "/v1/unload", [&, load](const httplib::Request &, httplib::Response & p) {
+            const std::string e = s.control(load);
+            if (e.empty()) send(p, 200, s.health()); else send(p, 500, { {"error", e} });
+        });
+    http.set_error_handler([&](const httplib::Request &, httplib::Response & p) { if (p.body.empty()) send(p, p.status, { {"error", p.status == 404 ? "not_found" : "bad_request"} }); });
+
+    g_http = &http;
+    signal(SIGTERM, [](int) { g_http->stop(); });
+    signal(SIGINT,  [](int) { g_http->stop(); });
+    s.start();
+    if (preload) { const std::string e = s.control(true); if (!e.empty()) { s.stop(); throw std::runtime_error(e); } }
+    printf("listening on %s:%d, GPU %s\n", host.c_str(), port, s.gpu.c_str());
+    const bool ok = http.listen(host, port);
+    s.stop();
+    if (!ok) throw std::runtime_error("cannot listen on " + host + ":" + std::to_string(port));
+    return 0;
+} catch (const std::exception & e) { fprintf(stderr, "error: %s\n", e.what()); return 2; }

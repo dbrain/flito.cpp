@@ -1,0 +1,22 @@
+FlexiCubes: src/flexicubes.cu is a CUDA rewrite of, and src/flexicubes_tables.h is generated from,
+https://github.com/nv-tlabs/FlexiCubes. Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES, Apache License 2.0.
+
+thirdparty/flash_attention: https://github.com/Dao-AILab/flash-attention, BSD 3-Clause, with NVIDIA CUTLASS, BSD 3-Clause.
+
+thirdparty/meshoptimizer: https://github.com/zeux/meshoptimizer, MIT. thirdparty/xatlas.*: https://github.com/jpcy/xatlas, MIT.
+thirdparty/httplib.h: https://github.com/yhirose/cpp-httplib, MIT. thirdparty/json.hpp: https://github.com/nlohmann/json, MIT.
+
+thirdparty/stb_image.h, thirdparty/stb_image_write.h: Sean Barrett, public domain or MIT.
+
+The model code was ported from OzzyGT/flito_custom_blocks (Apache License 2.0, The HuggingFace Team), a
+reimplementation of apple-aiml-research/ml-flito. The occupancy decoder is TRELLIS's (Microsoft, MIT).
+
+FLiTo weights are Apple's: machine learning research only, non-commercial. They are not part of this repository.
+
+The other networks were ported from, and need weights by:
+- RMBG-2.0 (BRIA AI): weights for non-commercial use only. Architecture: BiRefNet (ZhengPeng7, MIT). src/rmbg.cu follows vision.cpp's version (MIT).
+- BEN3 (PramaLLC): implementation and weights MIT, on Meta's DINOv3, whose own license applies to the encoder.
+- RigAnything (Adobe): Adobe Research License, non-commercial research only.
+  Copyright (c) 2025, Adobe Inc. and its licensors. All rights reserved.
+- UniMate (Linzhan): code MIT, weights CC BY-NC 4.0. Its text encoder is flan-t5-base (Google, Apache License 2.0).
+None of the weights are part of this repository.

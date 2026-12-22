@@ -1,0 +1,61 @@
+# flito.cpp
+
+One image -> textured, rigged, animated GLB. Native C++/CUDA on ggml, tuned for the RTX 3060. No Python at runtime.
+Plan and background: `/home/dbrain/handoffs/docker/flito/HANDOFF-flito-cpp-port.md`.
+
+1. Matting, only if the image has no transparency or it is asked for: BEN3 (0.4 s, 0.40 GiB) or RMBG-2.0 (0.45 s, 0.43 GiB).
+2. Shape and colour (Apple's FLiTo): solid mesh -> 21k faces, unwrapped, 2048 px colour and normal maps: 4.4-4.6 s, 0.53 GiB.
+3. Optional skeleton and skinning weights (RigAnything): 0.35-0.65 s, 0.59 GiB, the peak of the whole run.
+4. Optional animations from text prompts (UniMate), two seconds each: 0.3 s per clip, 0.33 GiB. Skeletons of 5 to 64 joints.
+
+Photo to model with four animations: 6.1-8 s on the 3060, depending on what else the machine does. Up to about 11.6 s seen
+while an LLM was generating on the same card.
+
+    git submodule update --init && git -C thirdparty/flash_attention submodule update --init csrc/cutlass
+    ./dev.sh image && ./dev.sh build
+    W=/home/dbrain/handoffs/docker/flito
+    python3 tools/convert_gguf.py $W/weights models/flito-4step-f16.gguf --overlay $W/weights4
+    ./dev.sh run build/flito --model models/flito-4step-f16.gguf --image /handoff/inputs/miku.png --out out/miku.glb
+
+    ./dev.sh run build/flito --model models/flito-4step-f16.gguf --matte models/ben3-f16.gguf --rig models/rig-f16.gguf \
+        --motion models/motion-f16.gguf --animate "walk=An object walks forward." --image photo.png --out out/walking.glb
+
+The other models are converted with `tools/convert_matte.py` (from vision.cpp's ben3-F16.gguf or RMBG-2.0-F16.gguf), `tools/convert_rig.py`
+(RigAnything's safetensors) and `tools/convert_motion.py` (UniMate's checkpoint and flan-t5-base; needs torch). Each says how.
+
+The 1-step model works the same way: convert without `--overlay` and pass `--steps 1`. `--hollow` skips the filling,
+`--full-mesh X.glb` also saves the mesh before simplifying, `--faces` and `--atlas` set the budget.
+
+Server (`docker build -t flito:latest -f docker/Dockerfile .`, or `build/flito-server`): the API is described at the top of
+`src/server.cpp`. It is the SPAR3D service's plus `animations`. Pass `--matte` (once per network; the first is the default), `--rig` and `--motion` for what they do.
+`/v1/matte` returns just the cut-out image. It gives the GPU back after 30 idle seconds.
+
+Checks against the PyTorch goldens (4-step in `/handoff/goldens4`, 1-step in `/handoff/goldens`):
+
+- `flito-check`: every stage on its golden input, then the whole chain. `--ggml` runs the older, slow ggml versions of the
+  networks instead; `--exact` with an f32 GGUF does the same in full float32, as the reference.
+- `flito-matte-check`, `flito-rig-check`, `flito-motion-check`: those networks against float32 Python (goldens in `out/gold_*`, not in the repository).
+- `flito-mesh`: the mesh decoder and FlexiCubes in more detail.
+- `npy-compare A.npy B.npy`: any two float arrays.
+- `FLITO_PROFILE=1` prints time per kind of work. `FLITO_SLOTS=N` changes how many transformer blocks stay in VRAM.
+
+Notes:
+
+- ggml is upstream v1.3.0, unpatched. Its CUDA flash attention has no 32-wide heads; they are zero-padded to 40.
+- `networks.cu` runs the networks: f16 matmuls through cuBLAS, FlashAttention 2 kernels (`thirdparty/flash_attention`, with
+  `src/shim` in place of PyTorch's headers), float32 residuals, and weights streamed block by block from pinned RAM.
+- The converter stores the transformer's matrices and the occupancy decoder's convolutions in the order the CUDA code reads
+  fastest (GGUF key `flito.arranged`). Files without that key still work: `Weights::arrange` does it on loading, in about 0.4 s.
+- GPU arrays come from CUDA's memory pool, which `pipeline.cpp` empties after every stage so that the peak stays low.
+- `attention_64.cu` uses another block size than FlashAttention would: 8% faster on the 3060. The transformer is three
+  quarters of the run and the card is at its power limit there.
+- `rmbg.cu` and `ben3.cu` share `maps.cuh`, where every convolution is a gather and one matmul. RMBG's encoder takes the image at
+  both sizes together; BEN3's last layers go over the image in strips. BEN3 has cleaner edges and sees through glass, RMBG keeps
+  more loose hairs.
+- `rig.cu` makes one joint after another and needs all its transformer's weights at once, which sets the peak.
+- `motion_net.cu` samples with Adams-Bashforth in 12 evaluations, closer to the adaptive solver than 24 of the midpoint rule.
+  Finger chains are left out while animating, except one per hand.
+- `pipeline.cpp` is the whole job. The CPU simplifies (meshoptimizer) and unwraps (xatlas), both in pieces on all cores, while
+  the GPU decodes the splats; `texture.cu` then bakes. Its header explains how the photo is fitted and colours are matched.
+- Custom CUDA lives in `src/*.cu`. `fill.cu` explains how hollow models are made solid.
+- Builds and runs happen in `flito-dev:builder`; the host has no cuBLAS.

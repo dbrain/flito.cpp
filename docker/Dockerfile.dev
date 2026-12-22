@@ -1,0 +1,5 @@
+# Build + run image for flito.cpp. The host has nvcc but no cuBLAS, so builds happen in here.
+FROM nvidia/cuda:13.3.0-devel-ubuntu24.04
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential g++-14 cmake ninja-build ccache git \
+ && rm -rf /var/lib/apt/lists/*
+ENV CCACHE_DIR=/ccache CC=gcc-14 CXX=g++-14 CUDAHOSTCXX=g++-14

@@ -1,0 +1,9 @@
+[submodule "ggml"]
+	path = ggml
+	url = https://github.com/ggml-org/ggml
+[submodule "thirdparty/flash_attention"]
+	path = thirdparty/flash_attention
+	url = https://github.com/Dao-AILab/flash-attention.git
+[submodule "thirdparty/meshoptimizer"]
+	path = thirdparty/meshoptimizer
+	url = https://github.com/zeux/meshoptimizer
