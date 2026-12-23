@@ -22,6 +22,7 @@ struct Rig { // what the network makes of a model
 };
 Rig make_rig(const Weights & file, const Mesh & model, uint64_t seed);
 // The rest needs no GPU: skinning weights for the vertices of that model, or of others of the same shape.
-std::vector<Skin> make_skins(const Rig & rig, const std::vector<const Mesh *> & models);
+// labels: what each joint is, see parts.hpp.
+std::vector<Skin> make_skins(const Rig & rig, const std::vector<std::string> & labels, const std::vector<const Mesh *> & models);
 
 RigResult run_rig(const Weights & file, const RigCloud & cloud, const RigCloud & vertices, const RigNoise & noise, bool keep_tokens = false);

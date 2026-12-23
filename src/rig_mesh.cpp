@@ -1,5 +1,4 @@
 // The geometry around the rig network: which points it sees, and smooth weights for every vertex from its raw scores.
-#include "motion.hpp"
 #include "rig.hpp"
 #include <algorithm>
 #include <chrono>
@@ -313,13 +312,13 @@ Rig make_rig(const Weights & file, const Mesh & model, uint64_t seed) {
     return r;
 }
 
-std::vector<Skin> make_skins(const Rig & rig, const std::vector<const Mesh *> & models) {
+std::vector<Skin> make_skins(const Rig & rig, const std::vector<std::string> & labels, const std::vector<const Mesh *> & models) {
     const auto t0 = std::chrono::steady_clock::now();
     const Welded & m = *rig.model;
     const int joints = (int) rig.skeleton.joints.size();
     std::vector<V3> at;
     for (const V3 & p : rig.skeleton.joints) at.push_back(turn(p));
-    const std::vector<float> w = make_weights(m, rig.scored, rig.scores, at, rig.skeleton.parents, label_joints(rig.skeleton));
+    const std::vector<float> w = make_weights(m, rig.scored, rig.scores, at, rig.skeleton.parents, labels);
     std::vector<Skin> skins;
     for (const Mesh * model : models) {
         const Welded o(*model);

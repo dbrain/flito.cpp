@@ -3,6 +3,7 @@
 #include "gltf.hpp"
 #include "motion.hpp"
 #include "networks.hpp"
+#include "parts.hpp"
 
 struct Models { const Weights * shape = nullptr, * matte = nullptr, * rig = nullptr, * motion = nullptr; }; // those the job needs
 
@@ -16,15 +17,17 @@ struct PipelineOptions {
     bool textured = true;   // else only the shape: no colours, no unwrap
     bool rig = false;       // a skeleton and skinning weights
     uint64_t rig_seed = 42;
+    std::vector<Part> parts; // what the skeleton should have; with these it is made up to RIG_TRIES times and the best one kept
+    static constexpr int RIG_TRIES = 6;
     std::vector<Prompt> animations; // each becomes a clip of the model; needs the rig
     MotionOptions motion;
     TextureOptions texture;
     std::string untextured; // also write the full mesh to this .glb
 };
-struct PipelineReport { std::string text; double seconds = 0, peak_gib = 0; std::vector<int> faces; Skeleton skeleton; bool matted = false; Image cutout; std::string not_animated; }; // cutout: the image after matting, if there was any; not_animated: why the clips are missing
+struct PipelineReport { std::string text; double seconds = 0, peak_gib = 0; std::vector<int> faces; Skeleton skeleton; Anatomy anatomy; int rig_tries = 0; bool matted = false; Image cutout; std::string not_animated; }; // cutout: the image after matting, if there was any; not_animated: why the clips are missing
 
 // The model, then one per entry of options.lods. An image without transparency goes through matting first.
 std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const Image & image, const PipelineOptions & options, PipelineReport * report = nullptr);
 
-// Rigs and animates a model that already exists. Uses 'rig', 'rig_seed', 'animations' and 'motion' of the options.
+// Rigs and animates a model that already exists. Uses 'rig', 'rig_seed', 'parts', 'animations' and 'motion' of the options.
 void move_model(const Models & models, VramMeter & meter, Gltf & model, Front front, const PipelineOptions & options, PipelineReport * report = nullptr);

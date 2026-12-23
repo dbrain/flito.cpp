@@ -309,7 +309,7 @@ Mesh surface(const Gltf & g, Front front) try {
     return r;
 } catch (const json::exception & e) { throw std::runtime_error(std::string("not a usable .glb file: ") + e.what()); }
 
-void add_skeleton(Gltf & g, Front front, const Skeleton & s, const Skin & skin) {
+void add_skeleton(Gltf & g, Front front, const Skeleton & s, const std::vector<std::string> & names, const Skin & skin) {
     // +y runs along each bone, to its last child.
     const size_t n = s.joints.size();
     std::vector<V3d> where, along(n, { 0, 0, 0.1 });
@@ -328,7 +328,7 @@ void add_skeleton(Gltf & g, Front front, const Skeleton & s, const Skin & skin) 
         const bool root = p == i;
         const Quat q = root ? turn[i] : times(conj(turn[p]), turn[i]);
         const V3d d = root ? where[i] : rotate(conj(turn[p]), { where[i][0] - where[p][0], where[i][1] - where[p][1], where[i][2] - where[p][2] });
-        json bone = { {"name", "Bone_" + std::to_string(i)}, {"translation", d}, {"rotation", q} }, children = json::array();
+        json bone = { {"name", names[i]}, {"translation", d}, {"rotation", q} }, children = json::array();
         for (size_t c = i + 1; c < n; c++) if (s.parents[c] == (int) i) children.push_back(first + c);
         if (!children.empty()) bone["children"] = children;
         nodes.push_back(bone);
@@ -336,7 +336,7 @@ void add_skeleton(Gltf & g, Front front, const Skeleton & s, const Skin & skin) 
         if (root) top.push_back(first + i);
         inverse_rest.push_back(inverse(matrix(where[i], turn[i], { 1, 1, 1 })));
     }
-    nodes.push_back({ {"name", "armature"}, {"children", top}, {"extras", { {"rig_naming_contract", "generic-index-v1"}, {"rig_bone_name_pattern", "Bone_<joint_index>"}, {"rig_semantic_profile", "none"} }} });
+    nodes.push_back({ {"name", "armature"}, {"children", top}, {"extras", { {"rig_naming_contract", "named-bones-v1"} }} });
     g.doc["scenes"][g.doc.value("scene", 0)]["nodes"].push_back(first + n);
 
     std::map<M4, int> skins; // a mesh's place in the scene is part of its skin

@@ -38,6 +38,24 @@ Mesh weld(const Mesh & m) { // vertices at the same place become one
     for (const auto & f : m.faces) if (to[f[0]] != to[f[1]] && to[f[1]] != to[f[2]] && to[f[2]] != to[f[0]]) r.faces.push_back({ to[f[0]], to[f[1]], to[f[2]] });
     return r;
 }
+struct Rigged {
+    Rig rig;
+    Anatomy anatomy;
+    int tries = 0;
+    void make(const Weights & file, const Mesh & model, const PipelineOptions & o) {
+        for (; tries < o.RIG_TRIES; tries++) {
+            Rig r = make_rig(file, model, o.rig_seed + 7919 * tries);
+            Anatomy a = study(r.skeleton, o.parts, model.vertices);
+            if (!tries || a.found + a.score > anatomy.found + anatomy.score) { rig = std::move(r); anatomy = std::move(a); }
+            if (anatomy.good) { tries++; break; }
+        }
+    }
+    std::vector<Skin> skins(const std::vector<const Mesh *> & models) const {
+        std::vector<std::string> labels = anatomy.labels;
+        for (size_t j = 0; j < labels.size(); j++) if (anatomy.sheet[j] && labels[j] != "Bone") labels[j] = "Wing"; // its surface is no loose part, however far
+        return make_skins(rig, labels, models);
+    }
+};
 } // namespace
 
 std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const Image & source, const PipelineOptions & o, PipelineReport * report) {
@@ -99,20 +117,20 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
         stage("splats", [&] { splats = fast_splat_colors(file, x, splat_voxels, std::move(splat_weights)); });
     }
     stage("wait simplify", [&] { simple.wait(); });
-    Rig rig;
+    Rigged made;
     std::future<std::vector<Skin>> skinning;
     if (o.rig) {
-        stage("rig", [&] { rig = make_rig(*models.rig, simple.get()[0], o.rig_seed); });
+        stage("rig", [&] { made.make(*models.rig, simple.get()[0], o); });
         skinning = std::async(std::launch::async, [&] {
             std::vector<const Mesh *> all;
             for (const Mesh & m : simple.get()) all.push_back(&m);
-            return make_skins(rig, all);
+            return made.skins(all);
         });
     }
     std::vector<Animation> moves;
     std::string not_animated;
     if (!o.animations.empty()) stage("motion", [&] {
-        try { moves = animate(*models.motion, rig.skeleton, o.animations, o.motion); }
+        try { moves = animate(*models.motion, made.rig.skeleton, made.anatomy.labels, made.anatomy.heading, o.animations, o.motion); }
         catch (const CannotAnimate & e) { not_animated = e.what(); } // the model is still worth having
     });
     std::vector<LowPoly> low;
@@ -130,7 +148,7 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
             if (!o.rig) continue;
             Skin s; // the unwrap has split vertices along its seams
             for (int32_t v : low[i].of) { s.joints.push_back(skins[i].joints[v]); s.weights.push_back(skins[i].weights[v]); }
-            add_skeleton(r[i], Front::X, rig.skeleton, s);
+            add_skeleton(r[i], Front::X, made.rig.skeleton, made.anatomy.names, s);
             if (!moves.empty()) add_animations(r[i], Front::X, moves);
         }
     });
@@ -147,7 +165,7 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
             "  photo: silhouettes overlap %.3f at distance %.2f scale %.3f, covers %.0f%% of the surface; splat colour error %.1f -> %.1f of 255\n",
             l.position.size(), l.charts, l.atlas_used * 100, tex.overlap, tex.distance, tex.scale, tex.photo_share * 100, tex.color_error_before, tex.color_error);
         if (!not_animated.empty()) n = (int) strlen(b), snprintf(b + n, sizeof b - n, "  no animations: %s\n", not_animated.c_str());
-        *report = { b, seconds, stage.peak, std::move(faces), rig.skeleton, matted, std::move(cut), not_animated };
+        *report = { b, seconds, stage.peak, std::move(faces), made.rig.skeleton, made.anatomy, made.tries, matted, std::move(cut), not_animated };
     }
     return r;
 }
@@ -160,7 +178,7 @@ void move_model(const Models & models, VramMeter & meter, Gltf & model, Front fr
     Stages stage { meter };
     keep_gpu_pool();
     Mesh all, seen;
-    Rig rig;
+    Rigged made;
     std::future<std::vector<Skin>> skinning;
     Skeleton skeleton;
     if (o.rig) {
@@ -168,15 +186,18 @@ void move_model(const Models & models, VramMeter & meter, Gltf & model, Front fr
             all = surface(model, front);
             seen = all.faces.size() > MOST ? simplify(weld(all), 21000) : all;
         });
-        stage("rig", [&] { rig = make_rig(*models.rig, seen, o.rig_seed); });
-        skeleton = rig.skeleton;
-        skinning = std::async(std::launch::async, [&] { return make_skins(rig, { &all }); });
-    } else skeleton = read_skeleton(model, front);
+        stage("rig", [&] { made.make(*models.rig, seen, o); });
+        skeleton = made.rig.skeleton;
+        skinning = std::async(std::launch::async, [&] { return made.skins({ &all }); });
+    } else {
+        skeleton = read_skeleton(model, front);
+        made.anatomy = study(skeleton, o.parts, surface(model, front).vertices);
+    }
     std::vector<Animation> moves;
-    if (!o.animations.empty()) stage("motion", [&] { moves = animate(*models.motion, skeleton, o.animations, o.motion); });
+    if (!o.animations.empty()) stage("motion", [&] { moves = animate(*models.motion, skeleton, made.anatomy.labels, made.anatomy.heading, o.animations, o.motion); });
     stage("pack", [&] {
-        if (o.rig) add_skeleton(model, front, skeleton, skinning.get()[0]);
+        if (o.rig) add_skeleton(model, front, skeleton, made.anatomy.names, skinning.get()[0]);
         if (!moves.empty()) add_animations(model, front, moves);
     });
-    if (report) { *report = {}; report->seconds = since(t0); report->peak_gib = stage.peak; report->skeleton = skeleton; report->faces = { o.rig ? (int) all.faces.size() : 0 }; }
+    if (report) { *report = {}; report->seconds = since(t0); report->peak_gib = stage.peak; report->skeleton = skeleton; report->anatomy = made.anatomy; report->rig_tries = made.tries; report->faces = { o.rig ? (int) all.faces.size() : 0 }; }
 }

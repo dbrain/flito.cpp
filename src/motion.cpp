@@ -277,10 +277,11 @@ Animation decode_motion(const Weights & file, const MotionSkeleton & s, const st
     return a;
 }
 
-std::vector<Animation> animate(const Weights & file, const Skeleton & skeleton, const std::vector<Prompt> & prompts, const MotionOptions & o) {
+static V3 turned(const V3 & p, float by) { const float c = std::cos(by), s = std::sin(by); return { c * p[0] - s * p[1], s * p[0] + c * p[1], p[2] }; }
+
+std::vector<Animation> animate(const Weights & file, const Skeleton & skeleton, const std::vector<std::string> & labels, float heading, const std::vector<Prompt> & prompts, const MotionOptions & o) {
     // The network's cost grows with the joints and it knows little about fingers: they keep their pose, except for one at each
     // hand, whose slot holds the hand's own turn.
-    const std::vector<std::string> labels = label_joints(skeleton);
     std::vector<int> kept, as(labels.size(), -1);
     std::vector<char> has_finger(labels.size());
     Skeleton body;
@@ -293,7 +294,7 @@ std::vector<Animation> animate(const Weights & file, const Skeleton & skeleton, 
         } else if (j && as[p] < 0) continue;
         as[j] = (int) kept.size();
         kept.push_back((int) j);
-        body.joints.push_back(skeleton.joints[j]);
+        body.joints.push_back(turned(skeleton.joints[j], -heading)); // the network wants it to look ahead
         body.parents.push_back(j ? as[p] : 0);
         names.push_back(labels[j]);
     }
@@ -312,6 +313,8 @@ std::vector<Animation> animate(const Weights & file, const Skeleton & skeleton, 
         Animation a = decode_motion(file, s, net.sample(captions[i], std::move(noise), o.steps, o.guidance), prompts[i].name);
         std::vector<Q4> all((size_t) a.frames * labels.size(), { 0, 0, 0, 1 });
         for (int f = 0; f < a.frames; f++) for (size_t k = 0; k < kept.size(); k++) all[f * labels.size() + kept[k]] = a.rotation[f * kept.size() + k];
+        for (Q4 & q : all) { const V3 v = turned({ q[0], q[1], q[2] }, heading); q = { v[0], v[1], v[2], q[3] }; }
+        for (V3 & p : a.root) p = turned(p, heading);
         a.rotation = std::move(all);
         r.push_back(std::move(a));
     }

@@ -73,6 +73,10 @@ Notes:
   the GPU decodes the splats and makes the skeleton, and spreads the skinning weights while the GPU makes the motion. The GPU never
   waits for it, and two networks at once would only raise the peak. `texture.cu` bakes at the end. Its header explains how the photo is fitted and colours are matched.
 - `gltf.cpp` writes our models and adds skeletons and clips to any .glb. `game_asset.cpp` is Paperworld's contract, for `/v1/image-to-rig`.
+- `parts.cpp` works out which chain of bones is which: from the request's `parts` ("wing", flap, 2) where the skeleton has them, else
+  from its shape. It names the bones, gives UniMate its labels, says which way the model looks and how each part moves. A skeleton
+  without all that was asked for is made again, up to six times at 0.3 s each, and the best is kept. Try it on a rigged file
+  without a GPU: `build/flito-parts model.glb wing:flap:2 leg:swing:2`.
 - `rig_mesh.cpp` moves parts that lie far outside the limb they were given to (hair along an arm, a cape behind a leg) to what
   they hang from. `FLITO_KEEP_WEIGHTS=1` turns that off.
 - `png.cpp` compresses on all cores; `matte.cpp` cleans the edges in tiles, only where the mask is soft.

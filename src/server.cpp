@@ -19,6 +19,8 @@
 //   Requests without a file may be plain JSON. With it go: pose (see posed_prompt in draw.hpp; "any"), picture_seed (seed).
 // Request fields: seed, steps, faces, atlas, texture_mode ("generated" = no photo), normal_map, fill, generate_lods, gpu,
 //   rig (true: a skeleton and skinning weights), rig_seed,
+//   parts ([{"name": "wing", "motion": "flap", "count": 2}]: what it moves with; motion is spin, swing, flap, bob or none. The
+//     skeleton is chosen for having them, its bones are named after them and metadata.parts says how many were found),
 //   animations ({"walk": "An object walks forward."}: clips of two seconds, by name; they turn rig on;
 //     a skeleton that cannot be animated, such as a truck's, still returns the model, with metadata.animations_skipped).
 //   texture (false: only the shape, no colours or unwrap),
@@ -30,7 +32,7 @@
 //   the mask), mask_blur (pixels), invert, refine (false: leave the background's colour in soft edges), bg_mode ("alpha", or "color"
 //   for an opaque image on bg_color, "#rrggbb"), mask_only (true: the mask itself, in grey). The answer's X-Matting and X-Seconds
 //   headers say which network did it and how long it took.
-// /v1/rig and /v1/animate know: rig_seed, seed, animations, front ("x", "z", "-x" or "-z": where the model looks; the
+// /v1/rig and /v1/animate know: rig_seed, seed, parts, animations, front ("x", "z", "-x" or "-z": where the model looks; the
 //   default is right for models made here and z, as glTF has it, for others).
 // With ?wait=0 those that answer with a file answer with a job right away instead, as /v1/image-to-rig does.
 // GET / is a web page for all of this, if --ui DIR was passed.
@@ -49,6 +51,7 @@
 #include <map>
 #include <mutex>
 #include <random>
+#include <set>
 
 using nlohmann::json;
 using Clock = std::chrono::steady_clock;
@@ -154,6 +157,7 @@ public:
             r["metadata"] = { {"generator", "flito.cpp"}, {"seconds", j->report.seconds}, {"faces", j->report.faces[0]}, {"steps", j->options.steps},
                               {"rigged", j->options.rig}, {"background_removed", j->report.matted} };
             if (j->options.rig) r["metadata"]["joints"] = j->report.skeleton.joints.size();
+            if (!j->options.parts.empty()) r["metadata"]["parts"] = { {"wanted", j->report.anatomy.wanted}, {"found", j->report.anatomy.found}, {"rig_tries", j->report.rig_tries} };
             if (j->report.peak_gib > 0) r["metadata"]["peak_vram_gib"] = j->report.peak_gib;
             if (!j->report.not_animated.empty()) r["metadata"]["animations_skipped"] = j->report.not_animated;
             if (!j->manifest.is_null()) r["metadata"]["game_asset"] = j->manifest;
@@ -264,7 +268,7 @@ private:
             } else {
                 const Models used { use(file_, model), matte, j->options.rig ? use(rig_file_, rig) : nullptr, moving ? use(motion_file_, motion) : nullptr };
                 std::vector<Gltf> made = image_to_model(used, meter_, image, j->options, &r);
-                if (j->game_asset) manifest = make_game_assets(made, j->options.rig ? &r.skeleton : nullptr);
+                if (j->game_asset) manifest = make_game_assets(made, j->options.rig ? &r.anatomy : nullptr);
                 for (Gltf & g : made) glb.push_back(glb_bytes(g));
                 if (r.matted) png = encode_png(r.cutout);
                 r.cutout = {};
@@ -405,6 +409,17 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
         o.animations.push_back({ name, prompt });
         o.rig = true;
     }
+    const json parts = field(r, "parts", json::array());
+    if (!parts.is_array() || parts.size() > 32) throw BadRequest("parts must be a list of up to 32");
+    for (const json & p : parts) {
+        if (!p.is_object()) throw BadRequest("parts: each is an object with name, motion and count");
+        const Part part { field<std::string>(p, "name", ""), field<std::string>(p, "motion", "none"), field(p, "count", 1) };
+        static const std::set<std::string> MOTIONS { "spin", "swing", "flap", "bob", "none" };
+        if (part.name.empty() || part.name.size() > 160) throw BadRequest("parts: names have 1 to 160 bytes");
+        if (!MOTIONS.count(part.motion)) throw BadRequest("parts: motion must be spin, swing, flap, bob or none");
+        within(part.count, 0, 1000, "parts: count");
+        o.parts.push_back(part);
+    }
     if (kind == Job::Kind::Matte) {
         if (j->matting.empty()) throw BadRequest("this server was started without --matte");
         MatteOptions & m = j->matte;
@@ -437,7 +452,7 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
     const bool lods = field(r, "generate_lods", false);
     if (lods) o.lods = { o.faces / 2, o.faces / 4 };
     j->echo = { {"seed", o.seed}, {"steps", o.steps}, {"faces", o.faces}, {"atlas", o.texture.atlas}, {"texture_mode", mode},
-                {"normal_map", o.texture.normals}, {"fill", o.fill}, {"texture", o.textured}, {"generate_lods", lods}, {"rig", o.rig}, {"rig_seed", o.rig_seed}, {"animations", moves}, {"matting", j->matting}, {"gpu", gpu} };
+                {"normal_map", o.texture.normals}, {"fill", o.fill}, {"texture", o.textured}, {"generate_lods", lods}, {"rig", o.rig}, {"rig_seed", o.rig_seed}, {"parts", parts}, {"animations", moves}, {"matting", j->matting}, {"gpu", gpu} };
     if (!prompt.empty()) { j->echo["prompt"] = prompt; j->echo["pose"] = pose; j->echo["picture_seed"] = j->drawing.seed; }
     return j;
 }

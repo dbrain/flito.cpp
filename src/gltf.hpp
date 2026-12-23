@@ -17,7 +17,7 @@ Front front_named(const std::string & name);  // "x", "z", "-x" or "-z"
 // All triangles of the scene in the decoder's coordinates. add_skeleton wants one skin entry per vertex of this, in the same order.
 Mesh surface(const Gltf & g, Front front);
 bool has_skeleton(const Gltf & g);
-void add_skeleton(Gltf & g, Front front, const Skeleton & skeleton, const Skin & skin);
+void add_skeleton(Gltf & g, Front front, const Skeleton & skeleton, const std::vector<std::string> & names, const Skin & skin);
 Skeleton read_skeleton(const Gltf & g, Front front);
 // For the skeleton that read_skeleton returns. Clips of the same name are replaced.
 void add_animations(Gltf & g, Front front, const std::vector<Animation> & animations);

@@ -27,7 +27,7 @@ add_library(flito STATIC
     src/occupancy.cu src/splats.cu src/mesh_upsample.cu src/fill.cu src/flexicubes.cu
     src/pipeline.cpp src/lowpoly.cpp src/texture.cu src/gltf.cpp src/game_asset.cpp src/jpeg.cpp
     thirdparty/xatlas.cpp thirdparty/meshoptimizer/src/simplifier.cpp thirdparty/meshoptimizer/src/allocator.cpp
-    src/gpu_weights.cpp src/networks.cu src/rmbg.cu src/ben3.cu src/matte.cpp src/rig.cu src/rig_mesh.cpp src/motion_net.cu src/motion.cpp src/attention_32.cu src/attention_64.cu src/attention_128.cu
+    src/gpu_weights.cpp src/networks.cu src/rmbg.cu src/ben3.cu src/matte.cpp src/rig.cu src/rig_mesh.cpp src/motion_net.cu src/motion.cpp src/parts.cpp src/attention_32.cu src/attention_64.cu src/attention_128.cu
     src/tokenizer.cpp src/draw.cpp src/text_net.cu src/draw_net.cu src/draw_decoder.cu)
 # FlashAttention's kernels, without PyTorch: src/shim stands in for the three headers they include from it.
 set(FA thirdparty/flash_attention/csrc)
@@ -57,4 +57,6 @@ add_executable(flito-matte-check src/matte_check_main.cpp)
 target_link_libraries(flito-matte-check PRIVATE flito)
 add_executable(flito-draw src/draw_main.cpp)
 target_link_libraries(flito-draw PRIVATE flito)
+add_executable(flito-parts src/parts_main.cpp)
+target_link_libraries(flito-parts PRIVATE flito)
 add_executable(npy-compare src/npy_compare.cpp)
