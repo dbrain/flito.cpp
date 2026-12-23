@@ -1,0 +1,65 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Which picture model?</title>
+<style>
+body{font:15px system-ui;margin:0;background:#16181d;color:#e8e8ea}header{position:sticky;top:0;background:#16181dee;padding:12px 16px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;z-index:2}
+button{font:inherit;background:#2b2f38;color:inherit;border:1px solid #444a57;border-radius:6px;padding:6px 12px;cursor:pointer}button[aria-pressed=true]{background:#2f6f4f;border-color:#58b98a}
+section{padding:12px 16px;border-top:1px solid #2b2f38}h2{font-size:16px;margin:0 0 8px}.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.card{background:#1f222a;border-radius:8px;padding:8px}.card img,.card canvas{width:100%;aspect-ratio:1;object-fit:contain;background:#3a3f4a;border-radius:6px;display:block}.bad{color:#ffb38a}.good{color:#8ee0b4}
+.card div{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}small{color:#a9adb8}table{border-collapse:collapse}td,th{padding:2px 12px 2px 0;text-align:left}
+</style>
+<header><b>Which picture model?</b><button id="way"></button><button id="names" aria-pressed="false">Show model names</button><span id="sum"></span></header><main></main>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js","three/addons/":"./vendor/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+const all = await (await fetch('results.json', { cache: 'no-store' })).json(), models = Object.keys(all);
+const picks = JSON.parse(localStorage.picks || '{}');
+let way = 'game', named = false, live = null;
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+// the same shuffled order every time, different for each prompt
+const order = key => models.map(m => [[...key + m].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261), m]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
+function stop() { if (live) { cancelAnimationFrame(live.frame); live.renderer.dispose(); live.canvas.replaceWith(live.image); live = null; } }
+async function play(image, url) {
+  stop();
+  const canvas = el('canvas'), renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true }), scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(35, 1, .01, 100);
+  image.replaceWith(canvas);
+  const mine = live = { canvas, renderer, image, frame: 0 };
+  renderer.setSize(512, 512, false);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8890a0, 3));
+  const gltf = await new GLTFLoader().loadAsync(url);
+  if (live !== mine) return;
+  scene.add(gltf.scene);
+  const box = new THREE.Box3().setFromObject(gltf.scene), middle = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3()).length();
+  const controls = new OrbitControls(camera, canvas); controls.target.copy(middle);
+  camera.position.copy(middle).add(new THREE.Vector3(size * 1.7, size * .3, size * .5)); controls.update();
+  const mixer = new THREE.AnimationMixer(gltf.scene), clock = new THREE.Clock();
+  if (gltf.animations[0]) mixer.clipAction(gltf.animations[0]).play();
+  (function draw() { if (live !== mine) return; mixer.update(clock.getDelta()); renderer.render(scene, camera); mine.frame = requestAnimationFrame(draw); })();
+}
+function show() {
+  stop();
+  const main = document.querySelector('main'); main.replaceChildren();
+  document.querySelector('#way').textContent = way === 'game' ? 'Prompt: as the game sends it' : 'Prompt: as typed';
+  document.querySelector('#names').setAttribute('aria-pressed', named);
+  document.querySelector('#sum').textContent = !named ? '' : models.map(m => { const r = Object.entries(all[m]).filter(([k]) => k.endsWith(way)); const s = r.map(x => x[1].picture_seconds).sort((a, b) => a - b);
+    return m + ': ' + r.filter(x => !x[1].problems.length).length + '/' + r.length + ' usable, ' + Object.entries(picks).filter(([k, v]) => v === m && k.endsWith(way)).length + ' picks, ' + (s[s.length >> 1] || 0).toFixed(1) + ' s'; }).join('  |  ');
+  for (const key of new Set(models.flatMap(m => Object.keys(all[m])))) {
+    if (!key.endsWith(way)) continue;
+    const s = el('section'), row = el('div', '', 'row'); let title;
+    order(key).forEach((m, i) => {
+      const r = all[m][key]; if (!r) return;
+      title = r.prompt;
+      const card = el('div', '', 'card'), image = el('img'), base = m + '/' + key; image.src = base + '.png'; image.loading = 'lazy'; image.alt = r.prompt;
+      const buttons = el('div');
+      for (const [text, act] of [['Picture', () => { stop(); image.src = base + '.png'; }], ['Cut-out', () => { stop(); image.src = base + '_cut.png'; }], ...(r.error ? [] : [['3D', () => play(image, base + '.glb')]])]) { const b = el('button', text); b.onclick = act; buttons.append(b); }
+      const best = el('button', 'Best'); best.setAttribute('aria-pressed', picks[key] === m); best.onclick = () => { picks[key] = picks[key] === m ? undefined : m; localStorage.picks = JSON.stringify(picks); const y = scrollY; show(); scrollTo(0, y); }; buttons.append(best);
+      card.append(image, buttons, el('div', r.problems.join(', ') || 'usable', r.problems.length ? 'bad' : 'good'), el('small', named ? m + ', ' + r.picture_seconds.toFixed(1) + ' s' : 'Model ' + 'ABCDEFGH'[i]));
+      row.append(card);
+    });
+    s.append(el('h2', title), row); main.append(s);
+  }
+}
+document.querySelector('#way').onclick = () => { way = way === 'game' ? 'raw' : 'game'; show(); };
+document.querySelector('#names').onclick = () => { named = !named; show(); };
+show();
+</script></html>
