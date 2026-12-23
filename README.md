@@ -30,7 +30,8 @@ Text works in place of a photo: `--draw models/moss-2step-q4.gguf --prompt "a gr
 at 0.64 GiB (512 x 512: 3.5 s, 0.52 GiB; 1024 x 1024: 5.5 s, 0.92 GiB). Nearly all of that is weights crossing PCIe (3 GB for the text encoder, 2 x 2.7 GB for the transformer), so `flito-draw --blocks 42`,
 which keeps the transformer on the GPU, saves 0.5 s for 2.3 GiB more. To make the file: `tools/merge_moss_lora.py`, then stable-diffusion.cpp's
 `sd-cli -M convert --type q4_K`, then `tools/convert_moss.py` with Qwen3.5-9B-Q3_K_M. At Q3 the transformer's pictures get visibly rougher;
-a 2-bit text encoder drew a robot nurse as a human one. `tools/image_test` compares picture models by what the pipeline makes of them.
+a 2-bit text encoder drew a robot nurse as a human one. Sources on Hugging Face: `unsloth/MOSS-Image-SFT-GGUF` (BF16), `lvladikov/MOSS-SFT-Distill-2step-LoRA`,
+`unsloth/Qwen3.5-9B-GGUF` (Q3_K_M) and `unsloth/MOSS-Image-SFT-FP8` (VAE and tokenizer). `tools/image_test` compares picture models by what the pipeline makes of them.
 
 The other models are converted with `tools/convert_matte.py` (from vision.cpp's ben3-F16.gguf or RMBG-2.0-F16.gguf), `tools/convert_rig.py`
 (RigAnything's safetensors) and `tools/convert_motion.py` (UniMate's checkpoint and flan-t5-base; needs torch). Each says how.
