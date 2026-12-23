@@ -23,7 +23,7 @@ int main(int argc, char ** argv) try {
         else if (a == "--tokens") show = true;
         else throw std::runtime_error("unknown option " + a);
     }
-    if (model.empty() || prompts.empty() || out.empty()) throw std::runtime_error("usage: flito-draw --draw MOSS.gguf --prompt TEXT [--prompt TEXT]... --out picture.png (a folder for several prompts) [--side 512] [--seed 42] [--blocks 0] [--repeat 1] [--tokens]");
+    if (model.empty() || prompts.empty() || out.empty()) throw std::runtime_error("usage: flito-draw --draw MOSS.gguf --prompt TEXT [--prompt TEXT]... --out picture.png (a folder for several prompts) [--side 768] [--seed 42] [--blocks 0] [--repeat 1] [--tokens]");
     VramMeter meter;
     std::unique_ptr<Weights> file;
     { Stage s(meter, "load"); file = std::make_unique<Weights>(model); file->pin(); }

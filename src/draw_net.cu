@@ -6,6 +6,8 @@
 namespace {
 
 constexpr int DIM = 3072, HIDDEN = 8192, HEADS = 24, D = 128;
+// Rows that go through a block's wide layers at a time: two pieces, as each expands the weights anew; the text is one
+int piece_of(int rows) { return std::max(DRAW_TOKENS, (rows + 1) / 2); }
 
 // y = rms_norm(x) * weight * (1 + scale) + shift, one block per row
 template <class Out> __global__ void modulated_norm_kernel(const float * x, Out * y, int dim, const float * weight, const float * scale, const float * shift) {
@@ -56,14 +58,17 @@ std::vector<float> make_turns(int side, int tokens) {
     return r;
 }
 
+template <class F> void in_pieces(int n, F f) { for (int i = 0, p = piece_of(n); i < n; i += p) f((size_t) i, std::min(p, n - i)); }
+
 struct Painter {
     Net net;
     DeviceArray<float> y; // matmul results that may be too large for half
     half * big;           // [rows][2 * HIDDEN]
-    Painter(const GpuWeights & w, int rows) : net(w, DIM, 0, 0), y((size_t) rows * DIM) {
+    Painter(const GpuWeights & w, int rows) : net(w, DIM, 0, 0), y((size_t) std::min(rows, piece_of(rows)) * DIM) {
         net.heads = HEADS;
-        net.own = DeviceArray<half>((size_t) rows * 3 * HIDDEN);
-        net.h = { net.own.p, (size_t) rows * HIDDEN };
+        const size_t piece = std::min(rows, piece_of(rows));
+        net.own = DeviceArray<half>(piece * 3 * HIDDEN);
+        net.h = { net.own.p, piece * HIDDEN };
         big = net.own + net.h.n;
         net.reserve(rows, rows, DIM);
     }
@@ -173,22 +178,28 @@ std::vector<float> draw_latents(const Weights & file, DeviceArray<half> prompt, 
         for (int b = 0; b < layers; b++) {
             w.enter(b);
             const std::string at = "layers." + std::to_string(b) + ".";
-            p.norm(x, net.h, n, net.vec(at + "norm1.weight"), scale_a, shift_a);
-            net.matmul(at + "proj.q", net.h, net.q.p, n);
-            net.matmul(at + "proj.k", net.h, net.k.p, n);
-            net.matmul(at + "proj.v", net.h, net.v.p, n);
+            in_pieces(n, [&](size_t i, int m) {
+                p.norm(x + i * DIM, net.h, m, net.vec(at + "norm1.weight"), scale_a, shift_a);
+                net.matmul(at + "proj.q", net.h, net.q + i * DIM, m);
+                net.matmul(at + "proj.k", net.h, net.k + i * DIM, m);
+                net.matmul(at + "proj.v", net.h, net.v + i * DIM, m);
+            });
             p.attend(at, turns, n);
-            net.matmul(at + "proj.o", net.q, p.y.p, n);
-            net.residual(x, 0, nullptr, p.y.p, n, nullptr, gate_a);
-            p.norm(x, net.h, n, net.vec(at + "norm2.weight"), scale_f, shift_f);
-            net.matmul(at + "proj.ffn_up_gate", net.h, p.big, n);
-            p.situ(p.big, p.big + HIDDEN, 2 * HIDDEN, nullptr, nullptr, n);
-            net.matmul(at + "proj.ffn_down", net.h, p.y.p, n);
-            net.residual(x, 0, nullptr, p.y.p, n, nullptr, gate_f);
+            in_pieces(n, [&](size_t i, int m) {
+                net.matmul(at + "proj.o", net.q + i * DIM, p.y.p, m);
+                net.residual(x + i * DIM, 0, nullptr, p.y.p, m, nullptr, gate_a);
+                p.norm(x + i * DIM, net.h, m, net.vec(at + "norm2.weight"), scale_f, shift_f);
+                net.matmul(at + "proj.ffn_up_gate", net.h, p.big, m);
+                p.situ(p.big, p.big + HIDDEN, 2 * HIDDEN, nullptr, nullptr, m);
+                net.matmul(at + "proj.ffn_down", net.h, p.y.p, m);
+                net.residual(x + i * DIM, 0, nullptr, p.y.p, m, nullptr, gate_f);
+            });
             w.leave(b);
         }
-        p.norm(x, net.h, patches, net.vec("final_norm_video.weight"), head + DIM, head);
-        net.matmul("final_linear_video", net.h, change.p, patches);
+        in_pieces(patches, [&](size_t i, int m) {
+            p.norm(x + i * DIM, net.h, m, net.vec("final_norm_video.weight"), head + DIM, head);
+            net.matmul("final_linear_video", net.h, change + i * DRAW_CHANNELS, m);
+        });
         residual_kernel<<<blocks(z.n), 256, 0, net.stream>>>(z.p, (const int *) nullptr, change.p, z.n, DRAW_CHANNELS, (const float *) nullptr, lengths + step * DRAW_CHANNELS);
     }
     net.finish();

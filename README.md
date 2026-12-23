@@ -26,8 +26,8 @@ while an LLM was generating on the same card.
         --motion models/motion-f16.gguf --animate "walk=An object walks forward." --image photo.png --out out/walking.glb
 
 Text works in place of a photo: `--draw models/moss-2step-q4.gguf --prompt "a grumpy dwarf blacksmith" --pose person`, or `"prompt"` and
-`"pose"` in a request; `/v1/draw` only draws. This is MOSS-Image with a 2-step LoRA: 3.5 s for 512 x 512, 2.3 s when only the seed changes,
-at 0.6 GiB. Nearly all of that is weights crossing PCIe (3 GB for the text encoder, 2 x 2.7 GB for the transformer), so `flito-draw --blocks 42`,
+`"pose"` in a request; `/v1/draw` only draws. This is MOSS-Image with a 2-step LoRA: 3.9 s for 768 x 768, 2.7 s when only the seed changes,
+at 0.64 GiB (512 x 512: 3.5 s, 0.52 GiB; 1024 x 1024: 5.5 s, 0.92 GiB). Nearly all of that is weights crossing PCIe (3 GB for the text encoder, 2 x 2.7 GB for the transformer), so `flito-draw --blocks 42`,
 which keeps the transformer on the GPU, saves 0.5 s for 2.3 GiB more. To make the file: `tools/merge_moss_lora.py`, then stable-diffusion.cpp's
 `sd-cli -M convert --type q4_K`, then `tools/convert_moss.py` with Qwen3.5-9B-Q3_K_M. At Q3 the transformer's pictures get visibly rougher;
 a 2-bit text encoder drew a robot nurse as a human one. `tools/image_test` compares picture models by what the pipeline makes of them.

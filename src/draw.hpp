@@ -8,7 +8,7 @@
 #include <memory>
 
 struct DrawOptions {
-    int side = 512; // of the square picture, a multiple of 16
+    int side = 768; // of the square picture, a multiple of 16
     uint64_t seed = 42;
     // Blocks of the transformer that are kept on the GPU, each about 75 MiB. 0: two, the rest streams from RAM at every step.
     int blocks = 0;
