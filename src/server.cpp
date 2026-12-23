@@ -25,7 +25,9 @@
 //     is measured on the model. Without it a vehicle seen from the side counts that side as its front),
 //   limbless (true: a snake or a worm. It is laid on the ground, gets a chain of bones and computed clips: anything that travels, an
 //     attack, or else resting. The default if pose is "limbless"; otherwise the skeleton mostly tells),
-//   animations ({"walk": "An object walks forward."}: clips of two seconds, by name; they turn rig on;
+//   held (true: something to hold, such as a sword. In one piece, without a skeleton, with a node "Grip"; see grip.hpp),
+//   animations ({"walk": "a person walks forward"} or {"bow": {"prompt": "...", "ends": "rest"}}: clips of two seconds, by name;
+//     ends is free, as the network made it, rest, out of the rest pose and back to it for a clip played once, or loop; they turn rig on;
 //     a skeleton that cannot be animated, such as a truck's, still returns the model, with metadata.animations_skipped).
 //   texture (false: only the shape, no colours or unwrap),
 //   remove_background (true: matting even if the image has transparency),
@@ -39,6 +41,9 @@
 //   headers say which network did it and how long it took.
 // /v1/rig and /v1/animate know: rig_seed, seed, parts, animations, front ("x", "z", "-x" or "-z": where the model looks; the
 //   default is right for models made here and z, as glTF has it, for others).
+// They also know: hold_poses (true: clips "Hold Right" and "Hold Left", which only move that arm, to lay over other clips),
+//   clips_only (true: the answer has the skeleton and the new clips and no surface; its nodes are those of the model). The answer's
+//   X-Clips header lists the clips: name, seconds, loops, and still, if one hardly moves even after more tries.
 // With ?wait=0 those that answer with a file answer with a job right away instead, as /v1/image-to-rig does.
 // GET / is a web page for all of this, if --ui DIR was passed.
 // The GPU is given back completely after --gpu-idle seconds without work, the RAM after --ram-idle.
@@ -85,10 +90,17 @@ struct Job {
     json echo;         // request fields as understood
     double created = unix_time(), updated = created, started = 0, completed = 0;
     std::vector<std::vector<uint8_t>> glb;
+    bool clips_only = false;
     PipelineReport report;
     bool finished() const { return status == "completed" || status == "failed"; }
 };
 using JobPtr = std::shared_ptr<Job>;
+
+json clips_json(const Job & j) {
+    json r = json::array();
+    for (const ClipReport & c : j.report.clips) r.push_back({ {"name", c.name}, {"seconds", c.seconds}, {"loops", c.loops}, {"still", c.still} });
+    return r;
+}
 
 class Service {
 public:
@@ -165,6 +177,7 @@ public:
             if (!j->options.parts.empty()) r["metadata"]["parts"] = { {"wanted", j->report.anatomy.wanted}, {"found", j->report.anatomy.found}, {"rig_tries", j->report.rig_tries} };
             if (j->report.peak_gib > 0) r["metadata"]["peak_vram_gib"] = j->report.peak_gib;
             if (!j->report.not_animated.empty()) r["metadata"]["animations_skipped"] = j->report.not_animated;
+            if (!j->report.clips.empty()) r["metadata"]["clips"] = clips_json(*j);
             if (!j->manifest.is_null()) r["metadata"]["game_asset"] = j->manifest;
             if (j->glb.size() > 1) r["metadata"]["lod_faces"] = std::vector<int>(j->report.faces.begin() + 1, j->report.faces.end());
         }
@@ -257,7 +270,9 @@ private:
         if (j->kind == Job::Kind::Draw) {
         } else if (j->kind == Job::Kind::Model) {
             move_model({ nullptr, nullptr, j->options.rig ? use(rig_file_, rig) : nullptr, moving ? use(motion_file_, motion) : nullptr }, meter_, j->given, j->front, j->options, &r);
-            glb.push_back(glb_bytes(j->given));
+            std::vector<std::string> made;
+            for (const ClipReport & c : r.clips) made.push_back(c.name);
+            glb.push_back(glb_bytes(j->clips_only ? clips_only(j->given, made) : j->given));
         } else {
             Image image = j->prompt.empty() ? decode_image(j->image.data(), j->image.size()) : std::move(drawn);
             const bool cut = j->kind == Job::Kind::Matte || j->options.cut_again || is_opaque(image);
@@ -273,7 +288,7 @@ private:
             } else {
                 const Models used { use(file_, model), matte, j->options.rig ? use(rig_file_, rig) : nullptr, moving ? use(motion_file_, motion) : nullptr };
                 std::vector<Gltf> made = image_to_model(used, meter_, image, j->options, &r);
-                if (j->game_asset) manifest = make_game_assets(made, j->options.rig ? &r.anatomy : nullptr, r.heading);
+                if (j->game_asset) manifest = make_game_assets(made, j->options.rig ? &r.anatomy : nullptr, r.heading, r.grips);
                 for (Gltf & g : made) glb.push_back(glb_bytes(g));
                 if (r.matted) png = encode_png(r.cutout);
                 r.cutout = {};
@@ -410,12 +425,19 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
     o.motion.seed = o.seed;
     const json moves = field(r, "animations", json::object());
     if (!moves.is_object() || moves.size() > 16) throw BadRequest("animations must be an object of up to 16 prompts by name");
-    for (const auto & [name, prompt] : moves.items()) {
-        if (name.empty() || name.size() > 64 || !prompt.is_string() || prompt.get<std::string>().empty() || prompt.get<std::string>().size() > 300)
-            throw BadRequest("animations: names of 1 to 64 and prompts of 1 to 300 characters");
-        o.animations.push_back({ name, prompt });
+    for (const auto & [name, asked] : moves.items()) {
+        const std::string text = asked.is_object() ? field<std::string>(asked, "prompt", "") : asked.is_string() ? asked.get<std::string>() : "",
+                          ends = asked.is_object() ? field<std::string>(asked, "ends", "free") : "free";
+        if (name.empty() || name.size() > 64 || text.empty() || text.size() > 300) throw BadRequest("animations: names of 1 to 64 and prompts of 1 to 300 characters");
+        if (ends != "free" && ends != "rest" && ends != "loop") throw BadRequest("animations: ends must be free, rest or loop");
+        o.animations.push_back({ name, text, ends == "rest" ? Ends::Rest : ends == "loop" ? Ends::Loop : Ends::Free });
         o.rig = true;
     }
+    o.held = field(r, "held", false);
+    if (o.held && !moves.empty()) throw BadRequest("something held is in one piece and has no animations");
+    if (o.held) o.rig = false;
+    o.hold_poses = kind == Job::Kind::Model && field(r, "hold_poses", false);
+    j->clips_only = kind == Job::Kind::Model && field(r, "clips_only", false);
     const json parts = field(r, "parts", json::array());
     if (!parts.is_array() || parts.size() > 32) throw BadRequest("parts must be a list of up to 32");
     for (const json & p : parts) {
@@ -455,7 +477,7 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
             j->given = read_glb(j->image.data(), j->image.size());
             j->front = front.empty() ? front_of(j->given) : front_named(front);
             o.rig = !has_skeleton(j->given);
-            if (o.rig) surface(j->given, j->front); else if (moves.empty()) throw BadRequest("the model already has a skeleton and no animations were asked for");
+            if (o.rig) surface(j->given, j->front); else if (moves.empty() && !o.hold_poses) throw BadRequest("the model already has a skeleton and no animations were asked for");
             else read_skeleton(j->given, j->front);
         } catch (const std::exception & e) { throw BadRequest(e.what()); }
         j->image.clear();
@@ -578,8 +600,9 @@ int main(int argc, char ** argv) try {
             const JobPtr j = submit(q, p, Job::Kind::Model, false);
             if (!j || later(q, p, j)) return;
             s.wait(j);
-            if (j->status == "completed") model(p, j->glb[0], j->id);
-            else send(p, 500, s.describe(j));
+            if (j->status != "completed") return send(p, 500, s.describe(j));
+            p.set_header("X-Clips", clips_json(*j).dump(-1, ' ', true, json::error_handler_t::replace));
+            model(p, j->glb[0], j->id);
         });
     http.Get(R"(/v1/jobs/([0-9a-f]{32})(?:/(result|lod/[12]))?)", [&](const httplib::Request & q, httplib::Response & p) {
         const JobPtr j = s.find(q.matches[1]);

@@ -40,7 +40,7 @@ The 1-step model works the same way: convert without `--overlay` and pass `--ste
 `--full-mesh X.glb` also saves the mesh before simplifying, `--faces` and `--atlas` set the budget.
 
 Server (`docker build -t flito:latest -f docker/Dockerfile .`, or `build/flito-server`): the API is described at the top of
-`src/server.cpp`. It is the SPAR3D service's plus `animations`. Pass `--matte` (once per network; the first is the default), `--rig` and `--motion` for what they do.
+`src/server.cpp`. It is the SPAR3D service's plus `animations`, `held` for weapons, and `hold_poses`. Characters get empty nodes `Grip Right` and `Grip Left`, held things get `Grip`: laying one over the other puts the thing into the hand (`src/grip.hpp`). Pass `--matte` (once per network; the first is the default), `--rig` and `--motion` for what they do.
 `/v1/matte` returns just the cut-out image and has knobs for the mask. Its networks always see 1024 x 1024, so VRAM doesn't depend on
 the image's size; RAM grows to about 2.5 GiB and time to 6 s at 100 megapixels, and more than 128 are refused.
 The GPU is given back after `--gpu-idle` seconds (30 by default), or when a scheduler asks: `/v1/gpu/status` and `/unload`.

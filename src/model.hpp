@@ -47,6 +47,8 @@ struct Animation {
     int frames = 0;
     std::vector<std::array<float, 3>> root;     // [frames], where the root is
     std::vector<std::array<float, 4>> rotation; // [frames][joints], x y z w
+    bool partial = false; // only for the joints it turns, to be laid over another clip
+    bool still = false;   // hardly moves, however often it was tried
 };
 struct Skin { std::vector<std::array<uint16_t, 4>> joints; std::vector<std::array<float, 4>> weights; }; // per vertex, heaviest first
 

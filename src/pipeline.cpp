@@ -1,4 +1,5 @@
 #include "pipeline.hpp"
+#include "clips.hpp"
 #include "crawl.hpp"
 #include "facing.hpp"
 #include "generator.hpp"
@@ -87,9 +88,19 @@ std::vector<Animation> clips(const Models & models, const Skeleton & skeleton, c
         const Anatomy b = study(lying, o.parts, flat, facing); // which end is the head shows better now
         return crawl(lying, b.crawls.empty() ? a.crawls : b.crawls, b.crawls.empty() ? a.heading : b.heading, flat, o.animations, *lay, floor);
     }
+    if (o.animations.empty()) return {};
     std::vector<Animation> r = animate(*models.motion, skeleton, a.labels, a.heading, o.animations, o.motion);
     const std::vector<HandTurn> hands = hand_turns(skeleton, a.labels, a.heading, surface);
-    for (Animation & m : r) turn_hands(m, hands);
+    for (size_t i = 0; i < r.size(); i++) { turn_hands(r[i], hands); finish(r[i], skeleton, o.animations[i].ends); }
+    return r;
+}
+std::vector<ClipReport> about(const std::vector<Animation> & moves, const PipelineOptions & o) {
+    std::vector<ClipReport> r;
+    for (const Animation & a : moves) {
+        bool loops = a.partial;
+        for (const Prompt & p : o.animations) if (p.name == a.name) loops = p.ends == Ends::Loop;
+        r.push_back({ a.name, (a.frames - 1) / a.fps, loops, a.still });
+    }
     return r;
 }
 } // namespace
@@ -175,6 +186,9 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
         for (auto & p : seen) p = *lay * p;
         if (o.rig) { skeleton = turned(skeleton, *lay); anatomy = study(skeleton, o.parts, seen, facing ? &*facing : nullptr); }
     }
+    std::vector<Grip> grips;
+    if (o.held) grips = { handle(simple.get()[0], facing.value_or(0)) };
+    else if (o.rig && anatomy.crawls.empty()) grips = hand_grips(find_hands(skeleton, anatomy.labels, anatomy.heading, seen));
     std::vector<Animation> moves;
     std::string not_animated;
     if (!o.animations.empty()) stage("motion", [&] {
@@ -198,10 +212,12 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
                 for (auto & t : low[i].tangent) { const std::array<float, 3> v = *lay * std::array<float, 3> { t[0], t[1], t[2] }; t = { v[0], v[1], v[2], t[3] }; }
             }
             r.push_back(model_gltf(low[i], textures[i]));
+            if (o.held) add_grip(r[i], Front::X, grips[0]);
             if (!o.rig) continue;
             Skin s; // the unwrap has split vertices along its seams
             for (int32_t v : low[i].of) { s.joints.push_back(skins[i].joints[v]); s.weights.push_back(skins[i].weights[v]); }
             add_skeleton(r[i], Front::X, skeleton, anatomy.names, s);
+            for (const Grip & g : grips) add_grip(r[i], Front::X, g);
             if (!moves.empty()) add_animations(r[i], Front::X, moves);
         }
     });
@@ -218,7 +234,7 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
             "  photo: silhouettes overlap %.3f at distance %.2f scale %.3f, covers %.0f%% of the surface; splat colour error %.1f -> %.1f of 255\n",
             l.position.size(), l.charts, l.atlas_used * 100, tex.overlap, tex.distance, tex.scale, tex.photo_share * 100, tex.color_error_before, tex.color_error);
         if (!not_animated.empty()) n = (int) strlen(b), snprintf(b + n, sizeof b - n, "  no animations: %s\n", not_animated.c_str());
-        *report = { b, seconds, stage.peak, std::move(faces), skeleton, anatomy, o.rig ? anatomy.heading : facing.value_or(0), made.tries, matted, std::move(cut), not_animated };
+        *report = { b, seconds, stage.peak, std::move(faces), skeleton, anatomy, o.rig ? anatomy.heading : facing.value_or(0), made.tries, matted, std::move(cut), not_animated, about(moves, o), grips };
     }
     return r;
 }
@@ -249,9 +265,13 @@ void move_model(const Models & models, VramMeter & meter, Gltf & model, Front fr
     }
     std::vector<Animation> moves;
     if (!o.animations.empty()) stage("motion", [&] { moves = clips(models, skeleton, made.anatomy, surface(model, front).vertices, o, made.facing ? &*made.facing : nullptr); });
+    std::vector<Hand> hands;
+    if (made.anatomy.crawls.empty()) hands = find_hands(skeleton, made.anatomy.labels, made.anatomy.heading, surface(model, front).vertices);
+    if (o.hold_poses) for (Animation & a : hold_poses(skeleton, made.anatomy.labels, made.anatomy.heading, hands)) moves.push_back(std::move(a));
     stage("pack", [&] {
         if (o.rig) add_skeleton(model, front, skeleton, made.anatomy.names, skinning.get()[0]);
+        for (const Grip & g : hand_grips(hands)) add_grip(model, front, g);
         if (!moves.empty()) add_animations(model, front, moves);
     });
-    if (report) { *report = {}; report->seconds = since(t0); report->peak_gib = stage.peak; report->skeleton = skeleton; report->anatomy = made.anatomy; report->heading = made.anatomy.heading; report->rig_tries = made.tries; report->faces = { o.rig ? (int) all.faces.size() : 0 }; }
+    if (report) { *report = {}; report->seconds = since(t0); report->peak_gib = stage.peak; report->skeleton = skeleton; report->anatomy = made.anatomy; report->heading = made.anatomy.heading; report->rig_tries = made.tries; report->clips = about(moves, o); report->faces = { o.rig ? (int) all.faces.size() : 0 }; }
 }

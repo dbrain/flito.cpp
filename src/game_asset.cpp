@@ -19,7 +19,7 @@ static json moving(const Anatomy & a, double turn) {
     return r;
 }
 
-json make_game_assets(std::vector<Gltf> & models, const Anatomy * anatomy, float heading) {
+json make_game_assets(std::vector<Gltf> & models, const Anatomy * anatomy, float heading, const std::vector<Grip> & grips) {
     const char * CONTRACT = "paperworld-game-asset-v1", * ROOT = "GeneratedAssetRoot";
     const json & first = models.at(0).doc, & box = first["accessors"][first["meshes"][0]["primitives"][0]["attributes"]["POSITION"].get<int>()];
     const auto lo = box["min"].get<std::array<double, 3>>(), hi = box["max"].get<std::array<double, 3>>();
@@ -40,6 +40,12 @@ json make_game_assets(std::vector<Gltf> & models, const Anatomy * anatomy, float
         rig = { {"present", true}, {"version", "named-bones-v1"}, {"bone_name_pattern", "<what it is>[ <number>]"}, {"bone_names", anatomy->names}, {"semantic_profile", parts.empty() ? "none" : anatomy->found ? "sheet-parts-v1" : "limbs-by-shape-v1"},
                 {"animation_policy", "procedural_or_retargeted_only"}, {"max_influences", 4}, {"weights", "normalised"}, {"semantic_mappings", parts}, {"motion_recipes", parts} };
     }
+    json hold;
+    if (!anatomy) for (const Grip & g : grips) hold = { {"node", g.name}, {"handle_radius", g.radius * scale}, {"reach", g.reach * scale} };
+    if (anatomy) {
+        rig["grips"] = json::array();
+        for (const Grip & g : grips) rig["grips"].push_back({ {"node", g.name}, {"bone", anatomy->names[g.joint]}, {"side", g.name == "Grip Left" ? "left" : "right"} });
+    }
     const std::array<double, 3> move { -scale * centre[0], -scale * centre[1], -scale * centre[2] };
     for (Gltf & g : models) {
         json & scene = g.doc["scenes"][0];
@@ -49,8 +55,10 @@ json make_game_assets(std::vector<Gltf> & models, const Anatomy * anatomy, float
         scene["nodes"] = json::array({ g.doc["nodes"].size() - 1 });
         g.doc["asset"]["extras"]["paperworld_asset"] = { {"contract", CONTRACT}, {"rig", rig} };
     }
-    return { {"contract", CONTRACT}, {"format", "glTF-2.0-GLB"}, {"root_node", ROOT}, {"coordinate_system", { {"up", "+Y"}, {"forward", "-Z"}, {"unit", "metre"} }},
+    json manifest = { {"contract", CONTRACT}, {"format", "glTF-2.0-GLB"}, {"root_node", ROOT}, {"coordinate_system", { {"up", "+Y"}, {"forward", "-Z"}, {"unit", "metre"} }},
              {"normalization", { {"source_aabb_min", lo}, {"source_aabb_max", hi}, {"source_aabb_center", centre}, {"root_translation", move}, {"root_uniform_scale", scale}, {"normalized_aabb_dimensions", sides} }},
              {"rig", rig}, {"collision_hint", { {"kind", "aabb"}, {"center", { 0.0, 0.0, 0.0 }}, {"half_extents", half}, {"status", "suggested_unvalidated"} }},
              {"lod", { {"embedded", false}, {"policy", "ship separate plain GLBs selected by application distance"}, {"extensions", "none"} }}, {"portable_extensions", json::array()} };
+    if (!hold.is_null()) manifest["hold"] = hold;
+    return manifest;
 }

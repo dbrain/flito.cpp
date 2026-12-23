@@ -1,5 +1,6 @@
 // Everything around the motion network: tokens, what each joint is, and turning its output into bone rotations.
 #include "motion.hpp"
+#include "clips.hpp"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -300,17 +301,37 @@ std::vector<Animation> animate(const Weights & file, const Skeleton & skeleton, 
     }
     const MotionSkeleton s = motion_skeleton(body, names);
     std::vector<std::string> texts;
-    for (const Prompt & p : prompts) texts.push_back(p.text);
+    const bool person = stands_like_a_person(skeleton, labels);
+    for (const Prompt & p : prompts) texts.push_back(caption(p.text, person));
     const std::vector<std::vector<float>> captions = encode_prompts(file, texts);
     trim_gpu_pool();
     MotionNet net(file, s);
     std::vector<Animation> r;
     for (size_t i = 0; i < prompts.size(); i++) {
-        std::mt19937_64 rng(o.seed + i);
-        std::normal_distribution<float> normal;
-        std::vector<float> noise((size_t) net.frames() * s.rest.size() * MOTION_CHANNELS);
-        for (float & x : noise) x = normal(rng);
-        Animation a = decode_motion(file, s, net.sample(captions[i], std::move(noise), o.steps, o.guidance), prompts[i].name);
+        // Now and then the network makes a clip that stands still, or one of somebody lying down. Another try mostly helps; if they all
+        // lie down, that is what was asked for.
+        constexpr float ALIVE = 0.2f;
+        std::vector<Animation> tries;
+        std::vector<float> alive;
+        std::vector<char> fallen;
+        const bool walks = texts[i].find(" walk") != std::string::npos; // and not bent over
+        for (int k = 0; k < o.tries; k++) {
+            std::mt19937_64 rng(o.seed + i + 1000003ull * k);
+            std::normal_distribution<float> normal;
+            std::vector<float> noise((size_t) net.frames() * s.rest.size() * MOTION_CHANNELS);
+            for (float & x : noise) x = normal(rng);
+            tries.push_back(decode_motion(file, s, net.sample(captions[i], std::move(noise), o.steps, o.guidance), prompts[i].name));
+            alive.push_back(liveliness(tries.back(), body));
+            const Animation & a = tries.back();
+            fallen.push_back(lean(a, body, 0) > 53 || (walks && std::min({ lean(a, body, a.frames / 4), lean(a, body, a.frames / 2), lean(a, body, a.frames * 3 / 4) }) > 18));
+            if (alive.back() >= ALIVE && !fallen.back()) break;
+        }
+        const bool lying = std::count(fallen.begin(), fallen.end(), 1) > (int) tries.size() / 2;
+        size_t best = 0;
+        auto worth = [&](size_t k) { return std::min(alive[k], ALIVE) - (fallen[k] && !lying ? 1 : 0); };
+        for (size_t k = 1; k < tries.size(); k++) if (worth(k) > worth(best)) best = k;
+        Animation a = std::move(tries[best]);
+        a.still = alive[best] < ALIVE / 2;
         std::vector<Q4> all((size_t) a.frames * labels.size(), { 0, 0, 0, 1 });
         for (int f = 0; f < a.frames; f++) for (size_t k = 0; k < kept.size(); k++) all[f * labels.size() + kept[k]] = a.rotation[f * kept.size() + k];
         for (Q4 & q : all) { const V3 v = turned({ q[0], q[1], q[2] }, heading); q = { v[0], v[1], v[2], q[3] }; }

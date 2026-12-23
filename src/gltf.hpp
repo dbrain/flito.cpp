@@ -1,5 +1,6 @@
 // Models as .glb files: writing ours, reading anyone's, and adding a skeleton or animations to either.
 #pragma once
+#include "grip.hpp"
 #include "json.hpp"
 #include "model.hpp"
 
@@ -21,3 +22,7 @@ void add_skeleton(Gltf & g, Front front, const Skeleton & skeleton, const std::v
 Skeleton read_skeleton(const Gltf & g, Front front);
 // For the skeleton that read_skeleton returns. Clips of the same name are replaced.
 void add_animations(Gltf & g, Front front, const std::vector<Animation> & animations);
+// An empty node with the grip's axes, below its joint. Replaces one of the same name.
+void add_grip(Gltf & g, Front front, const Grip & grip);
+// Only the skeleton and these clips, without any surface: the nodes keep their names and order, so the clips fit the whole model.
+Gltf clips_only(const Gltf & g, const std::vector<std::string> & names);

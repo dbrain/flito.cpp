@@ -26,12 +26,15 @@ struct PipelineOptions {
     std::vector<Prompt> animations; // each becomes a clip of the model; needs the rig
     MotionOptions motion;
     TextureOptions texture;
+    bool held = false;       // something to hold, such as a sword: in one piece, without a skeleton, with a node "Grip" (grip.hpp)
+    bool hold_poses = false; // clips "Hold Right" and "Hold Left" for the arms of a character
     std::string untextured; // also write the full mesh to this .glb
 };
-struct PipelineReport { std::string text; double seconds = 0, peak_gib = 0; std::vector<int> faces; Skeleton skeleton; Anatomy anatomy; float heading = 0; int rig_tries = 0; bool matted = false; Image cutout; std::string not_animated; }; // cutout: the image after matting, if there was any; not_animated: why the clips are missing
+struct ClipReport { std::string name; float seconds; bool loops, still; }; // still: hardly moves, even after more tries
+struct PipelineReport { std::string text; double seconds = 0, peak_gib = 0; std::vector<int> faces; Skeleton skeleton; Anatomy anatomy; float heading = 0; int rig_tries = 0; bool matted = false; Image cutout; std::string not_animated; std::vector<ClipReport> clips; std::vector<Grip> grips; }; // cutout: the image after matting, if there was any; not_animated: why the clips are missing
 
 // The model, then one per entry of options.lods. An image without transparency goes through matting first.
 std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const Image & image, const PipelineOptions & options, PipelineReport * report = nullptr);
 
-// Rigs and animates a model that already exists. Uses 'rig', 'rig_seed', 'parts', 'animations' and 'motion' of the options.
+// Rigs and animates a model that already exists. Uses 'rig', 'rig_seed', 'parts', 'animations' and 'motion', 'hold_poses' of the options.
 void move_model(const Models & models, VramMeter & meter, Gltf & model, Front front, const PipelineOptions & options, PipelineReport * report = nullptr);

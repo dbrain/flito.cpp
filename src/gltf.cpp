@@ -399,9 +399,10 @@ void add_animations(Gltf & g, Front front, const std::vector<Animation> & animat
         };
         std::vector<std::array<float, 3>> move;
         for (const auto & p : a.root) { const V3d v = moved(into, to_gl(p, front)); move.push_back({ (float) v[0], (float) v[1], (float) v[2] }); }
-        add(0, "translation", add_accessor(g, move.data(), move.size(), "VEC3", 3, FLOAT, 0));
+        if (!a.partial) add(0, "translation", add_accessor(g, move.data(), move.size(), "VEC3", 3, FLOAT, 0));
         for (size_t i = 0; i < joints; i++) {
-            if (s.leaf[i]) continue; // turns nothing
+            if (s.leaf[i] && !g.doc["nodes"][s.node[i]].contains("children")) continue; // turns nothing
+            if (a.partial && std::fabs(a.rotation[i][3]) > 0.9999f) continue;
             std::vector<std::array<float, 4>> turn;
             for (int f = 0; f < a.frames; f++) {
                 const auto & r = a.rotation[(size_t) f * joints + i];
@@ -415,6 +416,56 @@ void add_animations(Gltf & g, Front front, const std::vector<Animation> & animat
         }
         clips.push_back({ {"name", a.name}, {"channels", channels}, {"samplers", samplers} });
     }
+}
+
+void add_grip(Gltf & g, Front front, const Grip & grip) {
+    json & nodes = g.doc["nodes"];
+    const int above = grip.joint < 0 ? -1 : joints_of(g, front).node.at(grip.joint);
+    int own = -1;
+    for (size_t i = 0; i < nodes.size(); i++) if (nodes[i].value("name", "") == grip.name) own = (int) i;
+    const std::vector<Node> t = tree(g);
+    const M4 into = above < 0 ? identity() : inverse(t[above].world);
+    const Quat turn = above < 0 ? Quat { 0, 0, 0, 1 } : rotation(t[above].world);
+    const V3d y = to_gl(grip.up, front), ahead = to_gl(grip.ahead, front), z { -ahead[0], -ahead[1], -ahead[2] },
+              x { y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0] };
+    M4 axes = identity();
+    for (int i = 0; i < 3; i++) { axes[i] = x[i]; axes[4 + i] = y[i]; axes[8 + i] = z[i]; }
+    const json node = { {"name", grip.name}, {"translation", moved(into, to_gl(grip.at, front))}, {"rotation", times(conj(turn), rotation(axes))} };
+    if (own >= 0) { nodes[own] = node; return; }
+    nodes.push_back(node);
+    if (above < 0) g.doc["scenes"][g.doc.value("scene", 0)]["nodes"].push_back(nodes.size() - 1);
+    else nodes[above]["children"].push_back(nodes.size() - 1);
+}
+
+Gltf clips_only(const Gltf & g, const std::vector<std::string> & names) {
+    Gltf r;
+    for (const char * part : { "asset", "scene", "scenes", "nodes" }) if (g.doc.contains(part)) r.doc[part] = g.doc[part];
+    for (json & n : r.doc["nodes"]) { n.erase("mesh"); n.erase("skin"); n.erase("weights"); }
+    r.doc["buffers"][0]["byteLength"] = 0;
+    r.doc["animations"] = json::array();
+    std::map<int64_t, int> moved_to;
+    auto keep = [&](const json & which) {
+        const int64_t i = which.get<int64_t>();
+        const auto [k, is_new] = moved_to.try_emplace(i, 0);
+        if (is_new) {
+            json a = g.doc["accessors"][i], v = g.doc["bufferViews"][a["bufferView"].get<int64_t>()];
+            const size_t from = v.value("byteOffset", (size_t) 0), bytes = v["byteLength"].get<size_t>();
+            r.bin.resize((r.bin.size() + 3) / 4 * 4);
+            v["byteOffset"] = r.bin.size();
+            r.bin.insert(r.bin.end(), g.bin.begin() + from, g.bin.begin() + from + bytes);
+            r.doc["bufferViews"].push_back(v);
+            a["bufferView"] = r.doc["bufferViews"].size() - 1;
+            r.doc["accessors"].push_back(a);
+            k->second = (int) r.doc["accessors"].size() - 1;
+        }
+        return k->second;
+    };
+    for (const json & a : part(g.doc, "animations")) if (std::find(names.begin(), names.end(), a.value("name", "")) != names.end()) {
+        json clip = a;
+        for (json & s : clip["samplers"]) { s["input"] = keep(s["input"]); s["output"] = keep(s["output"]); }
+        r.doc["animations"].push_back(std::move(clip));
+    }
+    return r;
 }
 
 void write_file(const std::string & path, const std::vector<uint8_t> & bytes) {

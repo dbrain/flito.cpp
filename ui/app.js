@@ -4,9 +4,9 @@ import { exportPose, save } from './export.js';
 import { createViewer } from './viewer.js';
 
 const el = id => document.getElementById(id);
-const FIRST = { Walk: 'An object walks forward.', Wave: 'An object waves its right hand.' };
+const FIRST = { Walk: 'An object walks forward.', Wave: 'A person waves hello with the right hand.' };
 const FIRST_CRAWL = { Slither: 'An object slithers forward.', Rest: 'An object rests with its head up.' }; // for a snake or a worm, whose clips are computed
-const IDEAS = { Idle: 'An object stands idle and breathes.', Run: 'An object runs.', Jump: 'An object jumps up.', Attack: 'An object attacks with a swing of its arm.', Dance: 'An object dances happily.', Bow: 'An object bows down.' };
+const IDEAS = { Idle: 'An object stands idle and breathes.', Run: 'An object runs.', Jump: 'An object jumps up.', Attack: 'An object attacks with a swing of its arm.', Dance: 'An object dances happily.', Bow: 'A person bends over and then straightens up.' };
 
 // The character on screen. bytes is always a whole .glb as the service returned it; the export is just that.
 // bare: the same without skeleton, if known. prompts: what each clip was asked with, by name. job: whose result bytes is, null for
