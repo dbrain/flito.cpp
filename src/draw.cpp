@@ -4,7 +4,7 @@
 static const std::map<std::string, const char *> POSES = {
     { "any",      "the complete subject shown once, in a calm natural pose, seen from the front at a slight angle" },
     { "person",   "full body character reference, standing upright in a relaxed A-pose, facing the camera, both arms straight and held out diagonally away from the body, "
-                  "hands open and empty, legs straight and apart, clear space between arms and torso and between the legs" },
+                  "hands open and empty, palms facing the camera, all fingers straight and spread wide apart, legs straight and apart, clear space between arms and torso and between the legs" },
     { "animal",   "full body creature reference, standing in a calm neutral pose, the whole body seen from the side at a slight angle, every limb straight, apart from the others and clearly visible" },
     { "limbless", "the complete long body from head to tail, resting in one gentle open curve, seen from the side and slightly above" },
     { "object",   "the complete object, upright, seen from the front at a slight angle" },
