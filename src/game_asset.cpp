@@ -19,12 +19,12 @@ static json moving(const Anatomy & a, double turn) {
     return r;
 }
 
-json make_game_assets(std::vector<Gltf> & models, const Anatomy * anatomy) {
+json make_game_assets(std::vector<Gltf> & models, const Anatomy * anatomy, float heading) {
     const char * CONTRACT = "paperworld-game-asset-v1", * ROOT = "GeneratedAssetRoot";
     const json & first = models.at(0).doc, & box = first["accessors"][first["meshes"][0]["primitives"][0]["attributes"]["POSITION"].get<int>()];
     const auto lo = box["min"].get<std::array<double, 3>>(), hi = box["max"].get<std::array<double, 3>>();
-    // Turned about y so that the way it looks, our front +x unless the anatomy says otherwise, becomes -z
-    const double turn = M_PI / 2 - (anatomy ? anatomy->heading : 0);
+    // Turned about y so that the way it looks, +x if heading is 0, becomes -z
+    const double turn = M_PI / 2 - heading;
     std::array<double, 3> low { 1e30, 1e30, 1e30 }, high { -1e30, -1e30, -1e30 }, centre, size;
     for (const auto & v : surface(models[0], Front::X).vertices) {
         const double x = v[0], y = v[2], z = -v[1];

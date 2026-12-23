@@ -23,5 +23,5 @@ struct Anatomy {
     float score = 0;                 // for comparing skeletons of the same model
     bool good = true;                // another skeleton would hardly show more of the parts
 };
-// surface: some points of the model, to tell a head from a tail; may be empty.
-Anatomy study(const Skeleton & s, const std::vector<Part> & parts, const std::vector<std::array<float, 3>> & surface);
+// surface: some points of the model, to tell a head from a tail; may be empty. facing: its heading, give or take, if that is known.
+Anatomy study(const Skeleton & s, const std::vector<Part> & parts, const std::vector<std::array<float, 3>> & surface, const float * facing = nullptr);

@@ -4,6 +4,7 @@
 #include "motion.hpp"
 #include "networks.hpp"
 #include "parts.hpp"
+#include <optional>
 
 struct Models { const Weights * shape = nullptr, * matte = nullptr, * rig = nullptr, * motion = nullptr; }; // those the job needs
 
@@ -19,12 +20,13 @@ struct PipelineOptions {
     uint64_t rig_seed = 42;
     std::vector<Part> parts; // what the skeleton should have; with these it is made up to RIG_TRIES times and the best one kept
     static constexpr int RIG_TRIES = 6;
+    std::optional<float> facing; // the way it looks in the image, as Anatomy::heading; what the shape says decides the rest
     std::vector<Prompt> animations; // each becomes a clip of the model; needs the rig
     MotionOptions motion;
     TextureOptions texture;
     std::string untextured; // also write the full mesh to this .glb
 };
-struct PipelineReport { std::string text; double seconds = 0, peak_gib = 0; std::vector<int> faces; Skeleton skeleton; Anatomy anatomy; int rig_tries = 0; bool matted = false; Image cutout; std::string not_animated; }; // cutout: the image after matting, if there was any; not_animated: why the clips are missing
+struct PipelineReport { std::string text; double seconds = 0, peak_gib = 0; std::vector<int> faces; Skeleton skeleton; Anatomy anatomy; float heading = 0; int rig_tries = 0; bool matted = false; Image cutout; std::string not_animated; }; // cutout: the image after matting, if there was any; not_animated: why the clips are missing
 
 // The model, then one per entry of options.lods. An image without transparency goes through matting first.
 std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const Image & image, const PipelineOptions & options, PipelineReport * report = nullptr);

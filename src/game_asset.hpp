@@ -5,4 +5,5 @@
 #include "parts.hpp"
 
 // Changes the models (the first and its LODs, as image_to_model makes them) and returns the manifest. anatomy: null if not rigged.
-nlohmann::json make_game_assets(std::vector<Gltf> & models, const Anatomy * anatomy);
+// heading: which way the model looks, as Anatomy::heading.
+nlohmann::json make_game_assets(std::vector<Gltf> & models, const Anatomy * anatomy, float heading);

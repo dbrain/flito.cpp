@@ -73,6 +73,8 @@ Notes:
 - `pipeline.cpp` is the whole job. The CPU simplifies (meshoptimizer) and unwraps (xatlas), both in pieces on all cores, while
   the GPU decodes the splats and makes the skeleton, and spreads the skinning weights while the GPU makes the motion. The GPU never
   waits for it, and two networks at once would only raise the peak. `texture.cu` bakes at the end. Its header explains how the photo is fitted and colours are matched.
+- `facing.cpp` finds which way a vehicle points: a request's `"facing"` says roughly (`"right"` for one drawn from the side), the shape's mirror symmetry
+  says exactly. Without it the side that the image shows counts as the front.
 - `gltf.cpp` writes our models and adds skeletons and clips to any .glb. `game_asset.cpp` is Paperworld's contract, for `/v1/image-to-rig`.
 - `parts.cpp` works out which chain of bones is which: from the request's `parts` ("wing", flap, 2) where the skeleton has them, else
   from its shape. It names the bones, gives UniMate its labels, says which way the model looks and how each part moves. A skeleton

@@ -1,4 +1,5 @@
 #include "pipeline.hpp"
+#include "facing.hpp"
 #include "generator.hpp"
 #include "glb.hpp"
 #include "matte.hpp"
@@ -41,11 +42,12 @@ Mesh weld(const Mesh & m) { // vertices at the same place become one
 struct Rigged {
     Rig rig;
     Anatomy anatomy;
+    std::optional<float> facing;
     int tries = 0;
     void make(const Weights & file, const Mesh & model, const PipelineOptions & o) {
         for (; tries < o.RIG_TRIES; tries++) {
             Rig r = make_rig(file, model, o.rig_seed + 7919 * tries);
-            Anatomy a = study(r.skeleton, o.parts, model.vertices);
+            Anatomy a = study(r.skeleton, o.parts, model.vertices, facing ? &*facing : nullptr);
             if (!tries || a.found + a.score > anatomy.found + anatomy.score) { rig = std::move(r); anatomy = std::move(a); }
             if (anatomy.good) { tries++; break; }
         }
@@ -107,9 +109,11 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
     // From here on the CPU works beside the GPU: it simplifies while the splats are decoded, unwraps while the skeleton is
     // made, and spreads the skinning weights while the motion is. Only the textures need all of the shape.
     int flakes = 0;
+    std::optional<float> facing;
     std::shared_future<std::vector<Mesh>> simple = std::async(std::launch::async, [&] {
         flakes = drop_flakes(mesh);
         std::vector<Mesh> r { simplify(mesh, o.faces) };
+        if (o.facing) facing = mirror_heading(r[0].vertices, *o.facing);
         for (int faces : o.lods) r.push_back(simplify(mesh, faces));
         return r;
     }).share();
@@ -124,6 +128,7 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
     }
     stage("wait simplify", [&] { simple.wait(); });
     Rigged made;
+    made.facing = facing;
     std::future<std::vector<Skin>> skinning;
     if (o.rig) {
         stage("rig", [&] { made.make(*models.rig, simple.get()[0], o); });
@@ -171,7 +176,7 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
             "  photo: silhouettes overlap %.3f at distance %.2f scale %.3f, covers %.0f%% of the surface; splat colour error %.1f -> %.1f of 255\n",
             l.position.size(), l.charts, l.atlas_used * 100, tex.overlap, tex.distance, tex.scale, tex.photo_share * 100, tex.color_error_before, tex.color_error);
         if (!not_animated.empty()) n = (int) strlen(b), snprintf(b + n, sizeof b - n, "  no animations: %s\n", not_animated.c_str());
-        *report = { b, seconds, stage.peak, std::move(faces), made.rig.skeleton, made.anatomy, made.tries, matted, std::move(cut), not_animated };
+        *report = { b, seconds, stage.peak, std::move(faces), made.rig.skeleton, made.anatomy, o.rig ? made.anatomy.heading : facing.value_or(0), made.tries, matted, std::move(cut), not_animated };
     }
     return r;
 }
@@ -205,5 +210,5 @@ void move_model(const Models & models, VramMeter & meter, Gltf & model, Front fr
         if (o.rig) add_skeleton(model, front, skeleton, made.anatomy.names, skinning.get()[0]);
         if (!moves.empty()) add_animations(model, front, moves);
     });
-    if (report) { *report = {}; report->seconds = since(t0); report->peak_gib = stage.peak; report->skeleton = skeleton; report->anatomy = made.anatomy; report->rig_tries = made.tries; report->faces = { o.rig ? (int) all.faces.size() : 0 }; }
+    if (report) { *report = {}; report->seconds = since(t0); report->peak_gib = stage.peak; report->skeleton = skeleton; report->anatomy = made.anatomy; report->heading = made.anatomy.heading; report->rig_tries = made.tries; report->faces = { o.rig ? (int) all.faces.size() : 0 }; }
 }

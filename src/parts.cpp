@@ -371,7 +371,7 @@ static void shape_only(const Skeleton & s, Anatomy & a, const std::set<std::stri
     }
 }
 
-Anatomy study(const Skeleton & s, const std::vector<Part> & parts, const std::vector<V3> & surface) {
+Anatomy study(const Skeleton & s, const std::vector<Part> & parts, const std::vector<V3> & surface, const float * facing) {
     Anatomy a;
     a.labels = label_joints(s);
     a.sheet.assign(s.joints.size(), 0);
@@ -412,7 +412,12 @@ Anatomy study(const Skeleton & s, const std::vector<Part> & parts, const std::ve
         const float high = b.at[line.front()][2] - b.at[line.back()][2];
         const bool turned = std::fabs(high) < 0.25f * b.size && std::max(thick[0], thick[1]) > 1.35f * std::min(thick[0], thick[1]) ? thick[0] < thick[1] : high < 0;
         if (turned && !fish) std::reverse(line.begin(), line.end());
-        const V3 ahead = b.at[line.front()] - b.at[line.back()];
+        V3 ahead = b.at[line.front()] - b.at[line.back()];
+        if (facing && ahead[0] * std::cos(*facing) + ahead[1] * std::sin(*facing) < 0) {
+            std::reverse(line.begin(), line.end());
+            ahead = { -ahead[0], -ahead[1], -ahead[2] };
+            along += along > 0 ? -(float) M_PI : (float) M_PI;
+        }
         if (fish) a.heading = along;
         else if (std::hypot(ahead[0], ahead[1]) > 0.4f * b.size) a.heading = std::atan2(ahead[1], ahead[0]);
         const size_t n = line.size();
@@ -443,10 +448,12 @@ Anatomy study(const Skeleton & s, const std::vector<Part> & parts, const std::ve
         for (size_t j = 1; j < a.labels.size(); j++) if (place[j] < 0 && a.labels[s.parents[j]] != "Bone") a.labels[j] = a.labels[s.parents[j]]; // a stub of what it hangs from
     }
 
-    // The way it looks: at the camera, unless its limbs fit clearly better along its trunk
+    // The way it looks: where facing says or else at the camera, unless its limbs fit clearly better along its trunk
+    const float usual = facing ? *facing : 0;
+    if (!limbless) a.heading = usual;
     Match best;
     if (!wishes.empty() && !limbless) {
-        std::vector<float> ways { 0 };
+        std::vector<float> ways { usual };
         std::vector<int> knots;
         for (const Limb & l : b.limbs) knots.push_back(l.attach);
         int from = -1, to = -1;
@@ -456,9 +463,10 @@ Anatomy study(const Skeleton & s, const std::vector<Part> & parts, const std::ve
         for (const Wish & w : wishes) if (w.kind == Kind::Leg) legs += w.count;
         if (from >= 0 && legs == 4) { const float w = std::atan2(b.at[to][1] - b.at[from][1], b.at[to][0] - b.at[from][0]); ways.push_back(w); ways.push_back(w > 0 ? w - (float) M_PI : w + (float) M_PI); }
         for (float w : ways) {
+            if (facing && std::cos(w - usual) < 0.5f) continue;
             Match m = match(b, wishes, w);
-            m.score += 0.2f * std::cos(w); // one shows its face to the camera rather than its back
-            if (m.score > best.score * (best.heading == 0 ? 1.08f : 1) || best.found.empty()) best = m;
+            m.score += 0.2f * std::cos(w - usual); // one shows its face to the camera rather than its back
+            if (m.score > best.score * (best.heading == usual ? 1.08f : 1) || best.found.empty()) best = m;
         }
         a.heading = best.heading;
     } else if (limbless) {

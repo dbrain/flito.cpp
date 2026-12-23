@@ -21,6 +21,8 @@
 //   rig (true: a skeleton and skinning weights), rig_seed,
 //   parts ([{"name": "wing", "motion": "flap", "count": 2}]: what it moves with; motion is spin, swing, flap, bob or none. The
 //     skeleton is chosen for having them, its bones are named after them and metadata.parts says how many were found),
+//   facing ("viewer", "right" or "left": where the front of the thing in the image points; from an image only. Its exact direction
+//     is measured on the model. Without it a vehicle seen from the side counts that side as its front),
 //   animations ({"walk": "An object walks forward."}: clips of two seconds, by name; they turn rig on;
 //     a skeleton that cannot be animated, such as a truck's, still returns the model, with metadata.animations_skipped).
 //   texture (false: only the shape, no colours or unwrap),
@@ -268,7 +270,7 @@ private:
             } else {
                 const Models used { use(file_, model), matte, j->options.rig ? use(rig_file_, rig) : nullptr, moving ? use(motion_file_, motion) : nullptr };
                 std::vector<Gltf> made = image_to_model(used, meter_, image, j->options, &r);
-                if (j->game_asset) manifest = make_game_assets(made, j->options.rig ? &r.anatomy : nullptr);
+                if (j->game_asset) manifest = make_game_assets(made, j->options.rig ? &r.anatomy : nullptr, r.heading);
                 for (Gltf & g : made) glb.push_back(glb_bytes(g));
                 if (r.matted) png = encode_png(r.cutout);
                 r.cutout = {};
@@ -420,6 +422,12 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
         within(part.count, 0, 1000, "parts: count");
         o.parts.push_back(part);
     }
+    const std::string facing = field<std::string>(r, "facing", "");
+    if (!facing.empty()) {
+        static const std::map<std::string, float> WAYS { { "viewer", 0.0f }, { "right", (float) M_PI / 2 }, { "left", -(float) M_PI / 2 } };
+        if (!WAYS.count(facing)) throw BadRequest("facing must be viewer, right or left");
+        o.facing = WAYS.at(facing);
+    }
     if (kind == Job::Kind::Matte) {
         if (j->matting.empty()) throw BadRequest("this server was started without --matte");
         MatteOptions & m = j->matte;
@@ -452,7 +460,7 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
     const bool lods = field(r, "generate_lods", false);
     if (lods) o.lods = { o.faces / 2, o.faces / 4 };
     j->echo = { {"seed", o.seed}, {"steps", o.steps}, {"faces", o.faces}, {"atlas", o.texture.atlas}, {"texture_mode", mode},
-                {"normal_map", o.texture.normals}, {"fill", o.fill}, {"texture", o.textured}, {"generate_lods", lods}, {"rig", o.rig}, {"rig_seed", o.rig_seed}, {"parts", parts}, {"animations", moves}, {"matting", j->matting}, {"gpu", gpu} };
+                {"normal_map", o.texture.normals}, {"fill", o.fill}, {"texture", o.textured}, {"generate_lods", lods}, {"rig", o.rig}, {"rig_seed", o.rig_seed}, {"facing", facing}, {"parts", parts}, {"animations", moves}, {"matting", j->matting}, {"gpu", gpu} };
     if (!prompt.empty()) { j->echo["prompt"] = prompt; j->echo["pose"] = pose; j->echo["picture_seed"] = j->drawing.seed; }
     return j;
 }
