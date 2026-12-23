@@ -2,6 +2,7 @@
 #pragma once
 #include "attention.hpp"
 #include "blas.cuh"
+#include "quants.cuh"
 #include "voxel_queries.hpp"
 #include <cuda_fp16.h>
 #include <algorithm>
@@ -186,6 +187,7 @@ struct Net {
     Span<half> y;               // matmul output of a chunk
     DeviceArray<half>  q, k, v; // whole sequences
     DeviceArray<float> lse, bias; // bias: see attend
+    DeviceArray<half>  expanded;  // the quantized matrix in use
 
     // widest: columns of the widest matmul input and output. 0 and 0: the caller sets h and y.
     Net(const GpuWeights & weights, int d, int widest_in, int widest_out)
@@ -198,9 +200,16 @@ struct Net {
     const float * vec(const std::string & n) const { return w->f32(n); }
     const float * vec_or_null(const std::string & n) const { return w->has(n) ? w->f32(n) : nullptr; }
 
-    // out row = weight * x row, for half x and weight, half or float out; stride: columns between rows of out
+    // out row = weight * x row, for half x and half or quantized weight, half or float out; stride: columns between rows of out
     template <class Out> int matmul(const std::string & name, const half * x, Out * out, int rows, int stride = 0) {
-        const GpuWeights::Tensor t = w->get(name + ".weight");
+        GpuWeights::Tensor t = w->get(name + ".weight");
+        if (ggml_is_quantized(t.type)) {
+            const size_t n = (size_t) t.ne[0] * t.ne[1];
+            if (expanded.n < n) expanded = DeviceArray<half>(n);
+            expand(t.type, t.p, expanded, n, stream);
+            profile.mark("expand", stream);
+            t.p = expanded; t.type = GGML_TYPE_F16;
+        }
         if (t.type != GGML_TYPE_F16) throw std::runtime_error(name + ".weight must be F16: convert with --type f16");
         const int in = (int) t.ne[0], cols = (int) t.ne[1];
         const float one = 1, zero = 0;

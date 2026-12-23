@@ -9,8 +9,9 @@
 class GpuWeights {
 public:
     // blocks: name of the repeated part ("blocks" for blocks.0. ...), "" for none. It is run through 'passes' times.
+    // slots: blocks on the GPU at a time, 0 for the usual two; with as many as there are blocks each is uploaded once.
     // The upload starts right away and does not block, so weights can be loaded while another network still computes.
-    GpuWeights(const Weights & file, const std::string & component, const std::string & blocks = "", int passes = 1);
+    GpuWeights(const Weights & file, const std::string & component, const std::string & blocks = "", int passes = 1, int slots = 0);
     ~GpuWeights();
     GpuWeights(const GpuWeights &) = delete;
 

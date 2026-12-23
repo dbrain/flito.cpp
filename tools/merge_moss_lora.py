@@ -7,49 +7,16 @@ F16 because rounding the sum to BF16 loses part of the LoRA. Same size and layou
 """
 import os, struct, sys
 import numpy as np
-from gguf_file import read_safetensors
+from gguf_file import gguf_layout, read_safetensors
 
 F32, F16, BF16 = 0, 1, 30
-
-
-def header(path):
-    """[(name, numpy shape, type, offset of the type field, data offset)], start of the data"""
-    f = open(path, "rb")
-    take = lambda fmt: struct.unpack("<" + fmt, f.read(struct.calcsize("<" + fmt)))
-    text = lambda: f.read(take("Q")[0])
-    size = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-    align = 32
-
-    def skip(t):
-        if t == 8:
-            text()
-        elif t == 9:
-            kind, n = take("IQ")
-            for _ in range(n):
-                skip(kind)
-        else:
-            return f.read(size[t])
-    assert f.read(4) == b"GGUF"
-    _, tensors, keys = take("IQQ")
-    for _ in range(keys):
-        k, v = text(), skip(take("I")[0])
-        if k == b"general.alignment":
-            align = struct.unpack("<I", v)[0]
-    out = []
-    for _ in range(tensors):
-        name = text().decode()
-        shape = take(f"{take('I')[0]}Q")[::-1]
-        at = f.tell()
-        kind, offset = take("IQ")
-        out.append((name, shape, kind, at, offset))
-    return out, -(-f.tell() // align) * align
 
 
 def main():
     model, lora, out = sys.argv[1:]
     parts = dict(read_safetensors(lora))
     deltas = {k[len("diffusion_model."):-len(".lora_down.weight")]: k[:-len(".lora_down.weight")] for k in parts if k.endswith(".lora_down.weight")}
-    info, start = header(model)
+    info, start = gguf_layout(model)
     names = {n.removeprefix("model.diffusion_model.").removeprefix("diffusion_model.") for n, *_ in info}
     missing = [d for d in deltas if d + ".weight" not in names]
     assert not missing, f"the model lacks {missing[:4]}"

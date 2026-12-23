@@ -7,7 +7,7 @@ static int slot_count() { const char * e = getenv("FLITO_SLOTS"); return e ? std
 
 static size_t aligned(size_t n) { return (n + 255) / 256 * 256; }
 
-GpuWeights::GpuWeights(const Weights & file, const std::string & component, const std::string & blocks, int passes)
+GpuWeights::GpuWeights(const Weights & file, const std::string & component, const std::string & blocks, int passes, int slots)
     : file_(file), prefix_(component), block_name_(blocks.empty() ? "" : blocks + "."), host_(file.tensors(component)) {
     CUDA_CHECK(cudaStreamCreate(&compute_));
     CUDA_CHECK(cudaStreamCreateWithFlags(&copy_, cudaStreamNonBlocking)); // uploads do not hold up other work
@@ -45,7 +45,7 @@ GpuWeights::GpuWeights(const Weights & file, const std::string & component, cons
     CUDA_CHECK(cudaEventDestroy(e)); // released once it has completed
 
     uses_ = (int) ranges_.size() * passes;
-    slots_.resize(std::min<size_t>(slot_count(), ranges_.size()));
+    slots_.resize(std::min<size_t>(slots ? std::max(slots, 2) : slot_count(), ranges_.size()));
     for (Slot & s : slots_) {
         s.data = DeviceArray<char, false>(aligned(largest));
         CUDA_CHECK(cudaEventCreateWithFlags(&s.uploaded, cudaEventDisableTiming));

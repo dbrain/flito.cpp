@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Prompts -> pictures from one text-to-image model -> cut-out and animated model from flito-server, with automatic checks.
 
-  run.py NAME IMAGE_URL FLITO_URL OUT_DIR [--size 512x512] [--args JSON] [--only id,id] [--wrap FILE]
+  run.py NAME IMAGE_URL FLITO_URL OUT_DIR [--size 512x512] [--args JSON] [--only id,id] [--ways raw,game,rig] [--wrap FILE]
 
 IMAGE_URL: a stable-diffusion.cpp server (POST /v1/images/generations); --args is its sd_cpp_extra_args.
 Every prompt runs as typed ("raw") and as Paperworld sends it ("game": the sheet's description and its fixed wrapper, read from
---wrap, paperworld/server/src/prompting.rs). Pictures that exist are kept. OUT_DIR/results.json is what index.html shows.
+--wrap, paperworld/server/src/prompting.rs), and in a pose made for rigging ("rig": the words as typed, or "look" where those
+ask for an action). Pictures that exist are kept. OUT_DIR/results.json is what index.html shows.
 """
 import argparse, base64, io, json, os, re, time, urllib.request
 import numpy as np
@@ -20,6 +21,16 @@ def wrapper(path):
         body = re.search(rf'^const {name}: &str = "(.*?)";', text, re.S | re.M).group(1)
         return re.sub(r"\\\n\s*", "", body)
     return f"{const('STAGING')}, {const('REQUIRED')}"
+
+
+# Asked for when the picture only exists to become a rigged model. Affirmative throughout: without CFG, naming a thing draws it.
+POSE = dict(
+    person="full body character reference, standing upright in a relaxed A-pose, facing the camera, both arms straight and held out diagonally away from the body, "
+           "hands open and empty, legs straight and apart, clear space between arms and torso and between the legs",
+    creature="full body creature reference, standing in a calm neutral pose, the whole body seen from the side at a slight angle, every limb straight, apart from the others and clearly visible",
+    object="the complete object, upright, seen from the front at a slight angle")
+PLAIN = ("the entire subject inside the frame from top to bottom with a wide empty margin all around, a single subject, plain flat light grey studio background, "
+         "completely empty and uniform, soft even lighting, crisp outline")
 
 
 def post(url, data, kind, timeout=900):
@@ -98,6 +109,7 @@ def main():
     a.add_argument("--size", default="512x512")
     a.add_argument("--args", default="{}")
     a.add_argument("--only", default="")
+    a.add_argument("--ways", default="raw,game,rig")
     a.add_argument("--wrap", default=os.path.join(HERE, "../../../paperworld/server/src/prompting.rs"))
     a = a.parse_args()
     wrap = wrapper(a.wrap)
@@ -109,12 +121,12 @@ def main():
     for p in json.load(open(os.path.join(HERE, "prompts.json"))):
         if a.only and p["id"] not in a.only.split(","):
             continue
-        for way in ("raw", "game"):
+        for way in a.ways.split(","):
             key = f"{p['id']}_{way}"
             at = os.path.join(folder, key)
             if key in mine and os.path.exists(at + ".png"):
                 continue
-            prompt = p["raw"] if way == "raw" else f"{p['sheet']}, {wrap}"
+            prompt = {"raw": p["raw"], "game": f"{p['sheet']}, {wrap}", "rig": f"{p.get('look', p['raw'])}, {POSE[p['kind']]}, {PLAIN}"}[way]
             png, seconds = picture(a.image_url, prompt, a.size, {"seed": 42, **json.loads(a.args)})
             open(at + ".png", "wb").write(png)
             cut = post(a.flito_url + "/v1/matte", png, "image/png")

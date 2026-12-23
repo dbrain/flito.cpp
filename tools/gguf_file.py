@@ -11,7 +11,7 @@ def read_safetensors(path):
         header = json.loads(f.read(n))
     data = np.memmap(path, np.uint8, "r", offset=8 + n)
     for name, info in header.items():
-        if name == "__metadata__":
+        if name == "__metadata__" or info["dtype"] == "I64":
             continue
         a, b = info["data_offsets"]
         if info["dtype"] == "F32":
@@ -61,6 +61,39 @@ def read_gguf(path):
     return out
 
 
+def gguf_layout(path):
+    """[(name, numpy shape, type, offset of the type field, data offset)], start of the data"""
+    f = open(path, "rb")
+    take = lambda fmt: struct.unpack("<" + fmt, f.read(struct.calcsize("<" + fmt)))
+    text = lambda: f.read(take("Q")[0])
+    size = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    align = 32
+
+    def skip(t):
+        if t == 8:
+            text()
+        elif t == 9:
+            kind, n = take("IQ")
+            for _ in range(n):
+                skip(kind)
+        else:
+            return f.read(size[t])
+    assert f.read(4) == b"GGUF"
+    _, tensors, keys = take("IQQ")
+    for _ in range(keys):
+        k, v = text(), skip(take("I")[0])
+        if k == b"general.alignment":
+            align = struct.unpack("<I", v)[0]
+    out = []
+    for _ in range(tensors):
+        name = text().decode()
+        shape = take(f"{take('I')[0]}Q")[::-1]
+        at = f.tell()
+        kind, offset = take("IQ")
+        out.append((name, shape, kind, at, offset))
+    return out, -(-f.tell() // align) * align
+
+
 def string(s):
     b = s.encode()
     return struct.pack("<Q", len(b)) + b
@@ -83,20 +116,24 @@ def kv(key, v):
 
 
 def write_gguf(path, meta, tensors):
-    """meta: kv() results. tensors: (name, F32 or F16, data in storage order, numpy shape to declare)."""
+    """meta: kv() results. tensors: (name, F32 or F16, data in storage order, numpy shape to declare).
+    Any other type: the data are its bytes, uint8, written as they are."""
     for name, kind, x, _ in tensors:
+        assert kind in (F32, F16) or x.dtype == np.uint8, name
+        if kind not in (F32, F16):
+            continue
         assert len(name) < 64, f"name too long for ggml: {name}"
         assert np.isfinite(x).all(), f"non-finite values in {name}"
         assert kind == F32 or np.abs(x).max() < 65504, f"{name} overflows f16"
     offset, info = 0, b""
     for name, kind, x, shape in tensors:
         info += string(name) + struct.pack("<I", len(shape)) + struct.pack(f"<{len(shape)}Q", *shape[::-1]) + struct.pack("<IQ", kind, offset)
-        offset += -(-x.size * (2 if kind == F16 else 4) // 32) * 32
+        offset += -(-x.size * {F32: 4, F16: 2}.get(kind, 1) // 32) * 32
     head = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(meta)) + b"".join(meta) + info
     with open(path + ".tmp", "wb") as f:
         f.write(head + b"\0" * (-len(head) % 32))
         for _, kind, x, _ in tensors:
-            b = np.ascontiguousarray(x, np.float16 if kind == F16 else np.float32).tobytes()
+            b = np.ascontiguousarray(x, {F32: np.float32, F16: np.float16}.get(kind, np.uint8)).tobytes()
             f.write(b + b"\0" * (-len(b) % 32))
     os.replace(path + ".tmp", path)
     print(f"{path}: {len(tensors)} tensors, {offset / 2**20:.0f} MiB")

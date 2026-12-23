@@ -14,7 +14,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 const all = await (await fetch('results.json', { cache: 'no-store' })).json(), models = Object.keys(all);
 const picks = JSON.parse(localStorage.picks || '{}');
-let way = 'game', named = false, live = null;
+let way = 'rig', named = false, live = null;
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
 // the same shuffled order every time, different for each prompt
 const order = key => models.map(m => [[...key + m].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261), m]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
@@ -39,7 +39,7 @@ async function play(image, url) {
 function show() {
   stop();
   const main = document.querySelector('main'); main.replaceChildren();
-  document.querySelector('#way').textContent = way === 'game' ? 'Prompt: as the game sends it' : 'Prompt: as typed';
+  document.querySelector('#way').textContent = { rig: 'Prompt: posed for rigging', game: 'Prompt: as the game sends it', raw: 'Prompt: as typed' }[way];
   document.querySelector('#names').setAttribute('aria-pressed', named);
   document.querySelector('#sum').textContent = !named ? '' : models.map(m => { const r = Object.entries(all[m]).filter(([k]) => k.endsWith(way)); const s = r.map(x => x[1].picture_seconds).sort((a, b) => a - b);
     return m + ': ' + r.filter(x => !x[1].problems.length).length + '/' + r.length + ' usable, ' + Object.entries(picks).filter(([k, v]) => v === m && k.endsWith(way)).length + ' picks, ' + (s[s.length >> 1] || 0).toFixed(1) + ' s'; }).join('  |  ');
@@ -59,7 +59,7 @@ function show() {
     s.append(el('h2', title), row); main.append(s);
   }
 }
-document.querySelector('#way').onclick = () => { way = way === 'game' ? 'raw' : 'game'; show(); };
+document.querySelector('#way').onclick = () => { way = { rig: 'game', game: 'raw', raw: 'rig' }[way]; show(); };
 document.querySelector('#names').onclick = () => { named = !named; show(); };
 show();
 </script></html>

@@ -18,7 +18,7 @@ case "${1:-}" in
   image) docker build -t "$IMG" -f docker/Dockerfile.dev docker ;;
   build) mkdir -p build/.ccache
          run bash -c 'cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache >build/configure.log 2>&1 || { tail -40 build/configure.log; exit 1; }
-                      ninja -C build flito-cli flito-server flito-mesh flito-check flito-rig-check flito-motion-check flito-matte-check npy-compare' ;;
+                      ninja -C build flito-cli flito-server flito-mesh flito-check flito-rig-check flito-motion-check flito-matte-check flito-draw npy-compare' ;;
   run)   shift; mkdir -p build/.ccache; run "$@" ;;
   *)     sed -n '2,6p' "$0"; exit 2 ;;
 esac
