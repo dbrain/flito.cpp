@@ -51,6 +51,7 @@ async function patiently(ask, signal, trouble) {
 }
 
 export const health = () => call('v1/health').then(r => r.json());
+export const draw = (request, signal) => call('v1/draw', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request), signal }).then(r => r.blob());
 export const matte = (image, request, signal) => post('v1/matte', 'image', image, request, signal).then(r => r.blob());
 
 // These start a job and return its id. generate makes a model without a skeleton.

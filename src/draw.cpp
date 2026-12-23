@@ -1,4 +1,21 @@
 #include "draw.hpp"
+#include <map>
+
+static const std::map<std::string, const char *> POSES = {
+    { "any",      "the complete subject shown once, in a calm natural pose, seen from the front at a slight angle" },
+    { "person",   "full body character reference, standing upright in a relaxed A-pose, facing the camera, both arms straight and held out diagonally away from the body, "
+                  "hands open and empty, legs straight and apart, clear space between arms and torso and between the legs" },
+    { "animal",   "full body creature reference, standing in a calm neutral pose, the whole body seen from the side at a slight angle, every limb straight, apart from the others and clearly visible" },
+    { "limbless", "the complete long body from head to tail, resting in one gentle open curve, seen from the side and slightly above" },
+    { "object",   "the complete object, upright, seen from the front at a slight angle" },
+    { "building", "the complete structure standing alone, from its base to its very top, seen from a distance at a slight angle" },
+    { "none",     "" },
+};
+static const char * PLAIN = "the entire subject inside the frame from top to bottom with a wide empty margin all around, a single subject, plain flat light grey studio background, "
+                            "completely empty and uniform, soft even lighting, crisp outline";
+
+bool is_pose(const std::string & kind) { return POSES.count(kind) != 0; }
+std::string posed_prompt(const std::string & prompt, const std::string & kind) { return kind == "none" ? prompt : prompt + ", " + POSES.at(kind) + ", " + PLAIN; }
 
 std::vector<int> prompt_tokens(const Tokenizer & t, const std::string & prompt) {
     std::vector<int> r { t.special("<|im_start|>") };
@@ -11,5 +28,29 @@ std::vector<int> prompt_tokens(const Tokenizer & t, const std::string & prompt) 
     add("assistant\n");
     r.push_back(t.special("<think>"));
     add("\n");
+    return r;
+}
+
+Image Drawer::draw(VramMeter & meter, const std::string & prompt, const DrawOptions & o) {
+    std::vector<int> tokens = prompt_tokens(tokenizer_, prompt);
+    keep_gpu_pool();
+    DeviceArray<half> text;
+    if (tokens != tokens_) {
+        Stage s(meter, "read prompt");
+        tokens_.clear();
+        text = read_prompt(file_, tokens);
+        text_.resize(text.n);
+        text.download(text_.data());
+        tokens_ = std::move(tokens);
+        trim_gpu_pool();
+    } else {
+        text = DeviceArray<half>(text_.size());
+        text.upload(text_.data());
+    }
+    std::vector<float> latents;
+    { Stage s(meter, "draw"); latents = draw_latents(file_, std::move(text), (int) tokens_.size(), o); trim_gpu_pool(); }
+    Stage s(meter, "decode");
+    Image r = decode_latents(file_, latents, o.side);
+    trim_gpu_pool();
     return r;
 }

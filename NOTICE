@@ -19,4 +19,5 @@ The other networks were ported from, and need weights by:
 - RigAnything (Adobe): Adobe Research License, non-commercial research only.
   Copyright (c) 2025, Adobe Inc. and its licensors. All rights reserved.
 - UniMate (Linzhan): code MIT, weights CC BY-NC 4.0. Its text encoder is flan-t5-base (Google, Apache License 2.0).
+- MOSS-Image (OpenMOSS), Qwen3.5-9B (Alibaba), the FLUX.2 small decoder (Black Forest Labs) and the MOSS-SFT-Distill LoRAs (lvladikov): Apache License 2.0.
 None of the weights are part of this repository.

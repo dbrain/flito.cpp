@@ -3,7 +3,7 @@
 One image -> textured, rigged, animated GLB. Native C++/CUDA on ggml, tuned for the RTX 3060. No Python at runtime.
 Plan and background: `/home/dbrain/handoffs/docker/flito/HANDOFF-flito-cpp-port.md`.
 
-The server has a web page at `/` (`ui/`): drop a photo, get a moving character, type motions, export.
+The server has a web page at `/` (`ui/`): describe something or drop a photo, get a moving character, type motions, export.
 
 1. Matting, only if the image has no transparency or it is asked for: BEN3 (0.4 s, 0.40 GiB) or RMBG-2.0 (0.45 s, 0.43 GiB).
 2. Shape and colour (Apple's FLiTo): solid mesh -> 21k faces, unwrapped, 2048 px colour and normal maps: 4.4-4.6 s, 0.53 GiB.
@@ -24,6 +24,13 @@ while an LLM was generating on the same card.
 
     ./dev.sh run build/flito --model models/flito-4step-f16.gguf --matte models/ben3-f16.gguf --rig models/rig-f16.gguf \
         --motion models/motion-f16.gguf --animate "walk=An object walks forward." --image photo.png --out out/walking.glb
+
+Text works in place of a photo: `--draw models/moss-2step-q4.gguf --prompt "a grumpy dwarf blacksmith" --pose person`, or `"prompt"` and
+`"pose"` in a request; `/v1/draw` only draws. This is MOSS-Image with a 2-step LoRA: 3.5 s for 512 x 512, 2.3 s when only the seed changes,
+at 0.6 GiB. Nearly all of that is weights crossing PCIe (3 GB for the text encoder, 2 x 2.7 GB for the transformer), so `flito-draw --blocks 42`,
+which keeps the transformer on the GPU, saves 0.5 s for 2.3 GiB more. To make the file: `tools/merge_moss_lora.py`, then stable-diffusion.cpp's
+`sd-cli -M convert --type q4_K`, then `tools/convert_moss.py` with Qwen3.5-9B-Q3_K_M. At Q3 the transformer's pictures get visibly rougher;
+a 2-bit text encoder drew a robot nurse as a human one. `tools/image_test` compares picture models by what the pipeline makes of them.
 
 The other models are converted with `tools/convert_matte.py` (from vision.cpp's ben3-F16.gguf or RMBG-2.0-F16.gguf), `tools/convert_rig.py`
 (RigAnything's safetensors) and `tools/convert_motion.py` (UniMate's checkpoint and flan-t5-base; needs torch). Each says how.

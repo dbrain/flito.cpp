@@ -133,23 +133,30 @@ std::vector<float> draw_latents(const Weights & file, DeviceArray<half> prompt, 
     const DeviceArray<float> text = refine(file, prompt, tokens, turns + (size_t) patches * D);
     prompt.reset();
 
+    // Everything else is uploaded before the weights, which would hold it up on their way over.
+    DeviceArray<half> waves((size_t) steps * 256);
+    DeviceArray<float> lengths((size_t) steps * DRAW_CHANNELS), z = on_gpu(latents);
+    {
+        std::vector<half> t;
+        std::vector<float> l;
+        for (int step = 0; step < steps; step++) {
+            for (int i = 0; i < 256; i++) {
+                const double angle = sigmas[step] * 1000.0 * std::pow(10000.0, -(i % 128) / 128.0);
+                t.push_back(__float2half((float) (i < 128 ? std::cos(angle) : std::sin(angle))));
+            }
+            l.insert(l.end(), DRAW_CHANNELS, sigmas[step + 1] - sigmas[step]);
+        }
+        waves.upload(t.data());
+        lengths.upload(l.data());
+    }
     GpuWeights w(file, "moss", "layers", steps, o.blocks);
     int layers = 0;
     while (w.has("layers." + std::to_string(layers) + ".norm1.weight")) layers++;
     Painter p(w, n);
     Net & net = p.net;
-    DeviceArray<float> x((size_t) n * DIM), z = on_gpu(latents), change(latents.size()), time(DIM), mod(6 * DIM), head(2 * DIM);
-    DeviceArray<half> wave(256);
+    DeviceArray<float> x((size_t) n * DIM), change(latents.size()), time(DIM), mod(6 * DIM), head(2 * DIM);
     for (int step = 0; step < steps; step++) {
-        float t[256];
-        for (int i = 0; i < 128; i++) {
-            const double angle = sigmas[step] * 1000.0 * std::pow(10000.0, -i / 128.0);
-            t[i] = (float) std::cos(angle); t[128 + i] = (float) std::sin(angle);
-        }
-        DeviceArray<float> wave32(256);
-        wave32.upload(t);
-        net.act(wave32.p, wave.p, 1, 256, nullptr, NONE);
-        net.matmul("time_embedding.0", wave, time.p, 1);
+        net.matmul("time_embedding.0", waves + step * 256, time.p, 1);
         net.act(time.p, net.h.p, 1, DIM, net.vec("time_embedding.0.bias"), SILU);
         net.matmul("time_embedding.2", net.h, time.p, 1);
         net.act(time.p, net.h.p, 1, DIM, net.vec("time_embedding.2.bias"), NONE);
@@ -182,8 +189,7 @@ std::vector<float> draw_latents(const Weights & file, DeviceArray<half> prompt, 
         }
         p.norm(x, net.h, patches, net.vec("final_norm_video.weight"), head + DIM, head);
         net.matmul("final_linear_video", net.h, change.p, patches);
-        const DeviceArray<float> by = on_gpu(std::vector<float>(DRAW_CHANNELS, sigmas[step + 1] - sigmas[step]));
-        residual_kernel<<<blocks(z.n), 256, 0, net.stream>>>(z.p, (const int *) nullptr, change.p, z.n, DRAW_CHANNELS, (const float *) nullptr, by.p);
+        residual_kernel<<<blocks(z.n), 256, 0, net.stream>>>(z.p, (const int *) nullptr, change.p, z.n, DRAW_CHANNELS, (const float *) nullptr, lengths + step * DRAW_CHANNELS);
     }
     net.finish();
     z.download(latents.data());

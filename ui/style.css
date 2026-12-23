@@ -58,7 +58,10 @@ details select, #front-label select { display: block; width: 100%; margin-top: 4
 .with-button { display: flex; gap: 8px; margin-top: 4px; font-size: 15px; color: var(--ink); }
 .with-button input { flex: 1; }
 
-#motion-form { display: grid; gap: 8px; }
+#motion-form, #draw-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+#draw-form { margin-bottom: 14px; }
+#draw-form .with-button, #draw-form .hint { margin-top: 0; }
+#pose { flex: 1; }
 #ideas { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 #ideas button { min-height: 32px; padding: 3px 11px; font-size: 13px; border-radius: 16px; }
 #clips { list-style: none; margin: 12px 0 0; padding: 0; }

@@ -13,7 +13,7 @@
 <main id="stage" aria-label="3D view">
   <div id="view"></div>
   <div id="invite">
-    <p><b>Start with a picture of a character</b></p>
+    <p><b>Describe something, or start with a picture</b></p>
     <p>It becomes a 3D model with a skeleton and motions.<br>A .glb model works too.</p>
   </div>
   <div id="overlays" hidden>
@@ -52,6 +52,23 @@
 
   <section aria-labelledby="h-image">
     <h2 id="h-image">Picture</h2>
+    <form id="draw-form" hidden>
+      <label for="wish" class="visually-hidden">Describe what to draw</label>
+      <input type="text" id="wish" maxlength="1000" autocomplete="off" enterkeyhint="go" placeholder="a grumpy dwarf blacksmith">
+      <div class="with-button">
+        <select id="pose" aria-label="What kind of thing it is">
+          <option value="any">Any kind of thing</option>
+          <option value="person">Person, on two legs</option>
+          <option value="animal">Animal or monster</option>
+          <option value="limbless">Worm, snake or eel</option>
+          <option value="object">Object or vehicle</option>
+          <option value="building">Building, tree or mountain</option>
+          <option value="none">Exactly as I write it</option>
+        </select>
+        <button type="submit" id="draw" class="primary">Draw</button>
+      </div>
+      <p class="hint">The kind sets the pose. People get their arms held out, which gives a better skeleton.</p>
+    </form>
     <input type="file" id="image-file" accept="image/*" hidden>
     <button type="button" id="pick"><b>Choose a picture</b><span>or drop or paste one: one character, whole body</span></button>
     <div id="picture" hidden>
@@ -61,6 +78,7 @@
           <button type="button" id="tab-photo" aria-pressed="true">Picture</button>
           <button type="button" id="tab-cut" aria-pressed="false">Cut-out</button>
         </div>
+        <button type="button" id="redraw" class="link" hidden>Draw it differently</button>
         <button type="button" id="pick-other" class="link">Choose another</button>
       </div>
     </div>

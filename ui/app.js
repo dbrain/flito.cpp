@@ -13,6 +13,7 @@ const IDEAS = { Idle: 'An object stands idle and breathes.', Run: 'An object run
 let model = null, before = null;
 // The job that is waited for: { id, step, text, since, next: what the model will be, play, ... }
 let pending = null;
+let drawn = null; // what the picture was drawn from: { prompt, pose, seed }
 let image = null, cutout = null, thumbs = [], tab = 'photo';
 let running = null, offered = { rig: true, animations: true };
 const asked = new Map(); // how often each prompt was used: asking again gives another motion
@@ -251,6 +252,16 @@ function undo() {
 
 // ---- the picture
 
+function draw(wish) {
+  const name = wish.prompt.slice(0, 40).replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'character';
+  run('Drawing the picture', async signal => {
+    const blob = await api.draw(wish, signal);
+    signal.throwIfAborted();
+    await takeImage(new File([blob], name + '.png', { type: 'image/png' }));
+    drawn = wish;
+  });
+}
+
 async function takeImage(file) {
   let blob = file, bitmap;
   try { bitmap = await createImageBitmap(file); } catch { say('This browser cannot read that picture. Save it as PNG or JPEG.', true); return; }
@@ -267,6 +278,7 @@ async function takeImage(file) {
   const pixels = pen.getImageData(0, 0, canvas.width, canvas.height).data;
   let clear = false;
   for (let i = 3; i < pixels.length && !clear; i += 4) clear = pixels[i] < 255;
+  drawn = null;
   image = { blob, name: (file.name || 'character').replace(/\.[^.]+$/, '') || 'character', clear };
   say(null);
   tab = 'photo';
@@ -295,6 +307,8 @@ function refresh() {
   document.body.classList.toggle('busy', busy);
   el('pick').hidden = !!image;
   el('picture').hidden = el('make').hidden = !image;
+  el('draw-form').hidden = !offered.draw;
+  el('redraw').hidden = !drawn;
   if (image) {
     const src = tab === 'cut' && cutout ? thumbs[1] : thumbs[0];
     if (el('thumb-img').src !== src) el('thumb-img').src = src;
@@ -303,7 +317,7 @@ function refresh() {
   }
   for (const id of ['motion', 'rig', 'export', 'overlays']) el(id).hidden = !model;
   el('player').hidden = !model || current < 0;
-  for (const b of document.querySelectorAll('#pick, #pick-other, #make, #open-model, #add, #rerig, #undo, #tab-cut, #matting, #front, #save-glb, #static button, #clips .remove')) b.disabled = busy;
+  for (const b of document.querySelectorAll('#pick, #pick-other, #draw, #redraw, #make, #open-model, #add, #rerig, #undo, #tab-cut, #matting, #front, #save-glb, #static button, #clips .remove')) b.disabled = busy;
   if (!model) return;
   if (!offered.animations) el('motion-form').hidden = el('ideas').hidden = true;
   const list = el('clips');
@@ -362,6 +376,12 @@ addEventListener('dragleave', e => { if (carriesFiles(e) && --inside <= 0) { ins
 addEventListener('dragover', e => { if (carriesFiles(e)) e.preventDefault(); });
 addEventListener('drop', e => { inside = 0; el('drop-veil').hidden = true; if (carriesFiles(e)) { e.preventDefault(); take(e.dataTransfer.files); } });
 
+el('draw-form').onsubmit = e => {
+  e.preventDefault();
+  const prompt = el('wish').value.trim();
+  if (prompt && !running) draw({ prompt, pose: el('pose').value, seed: seed() }); else el('wish').focus();
+};
+el('redraw').onclick = () => draw({ ...drawn, seed: (drawn.seed + 1) % 4294967296 });
 el('make').onclick = make;
 el('tab-photo').onclick = () => { tab = 'photo'; refresh(); };
 el('tab-cut').onclick = showCutout;

@@ -23,3 +23,21 @@ std::vector<float> draw_latents(const Weights & file, DeviceArray<half> prompt, 
 Image decode_latents(const Weights & file, const std::vector<float> & latents, int side);
 
 std::vector<int> prompt_tokens(const Tokenizer & tokenizer, const std::string & prompt); // in the encoder's chat template
+
+// Adds what makes a picture easy to cut out, model and rig: a pose for that kind of thing, and an empty background. Words about
+// limbs grow limbs on whatever is drawn, so the kind matters: "any", which is safe for everything, "person", "animal",
+// "limbless" (worms, snakes), "object", "building" (mountains and trees too), or "none" for the prompt as it is.
+std::string posed_prompt(const std::string & prompt, const std::string & kind);
+bool        is_pose(const std::string & kind);
+
+// Pictures from one model file. Remembers what the last prompt reads as, so that only the seed changes cheaply.
+class Drawer {
+public:
+    explicit Drawer(const Weights & file) : file_(file), tokenizer_(file) {}
+    Image draw(VramMeter & meter, const std::string & prompt, const DrawOptions & options);
+private:
+    const Weights & file_;
+    Tokenizer tokenizer_;
+    std::vector<int> tokens_;
+    std::vector<half> text_;
+};
