@@ -40,6 +40,11 @@ std::vector<int> tokenize(const Weights & file, const std::string & text);
 
 Animation decode_motion(const Weights & file, const MotionSkeleton & s, const std::vector<float> & features, const std::string & name);
 struct Prompt { std::string name, text; };
+
+// How far a hand has to turn about its forearm for the clips to fit it: 0 if the thumb already is where they expect it.
+struct HandTurn { int hand, forearm; std::array<float, 3> axis; float angle; };
+std::vector<HandTurn> hand_turns(const Skeleton & s, const std::vector<std::string> & labels, float heading, const std::vector<std::array<float, 3>> & surface);
+void turn_hands(Animation & a, const std::vector<HandTurn> & turns); // also keeps the wrists from bending too far
 struct CannotAnimate : std::runtime_error { using std::runtime_error::runtime_error; }; // too few joints, such as a truck's, or too many
 std::vector<Animation> animate(const Weights & file, const Skeleton & skeleton, const std::vector<std::string> & labels, float heading,
                                const std::vector<Prompt> & prompts, const MotionOptions & options); // heading: see parts.hpp

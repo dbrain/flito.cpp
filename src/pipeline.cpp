@@ -56,6 +56,12 @@ struct Rigged {
         return make_skins(rig, labels, models);
     }
 };
+std::vector<Animation> clips(const Models & models, const Skeleton & skeleton, const Anatomy & a, const std::vector<std::array<float, 3>> & surface, const PipelineOptions & o) {
+    std::vector<Animation> r = animate(*models.motion, skeleton, a.labels, a.heading, o.animations, o.motion);
+    const std::vector<HandTurn> hands = hand_turns(skeleton, a.labels, a.heading, surface);
+    for (Animation & m : r) turn_hands(m, hands);
+    return r;
+}
 } // namespace
 
 std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const Image & source, const PipelineOptions & o, PipelineReport * report) {
@@ -130,7 +136,7 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
     std::vector<Animation> moves;
     std::string not_animated;
     if (!o.animations.empty()) stage("motion", [&] {
-        try { moves = animate(*models.motion, made.rig.skeleton, made.anatomy.labels, made.anatomy.heading, o.animations, o.motion); }
+        try { moves = clips(models, made.rig.skeleton, made.anatomy, simple.get()[0].vertices, o); }
         catch (const CannotAnimate & e) { not_animated = e.what(); } // the model is still worth having
     });
     std::vector<LowPoly> low;
@@ -194,7 +200,7 @@ void move_model(const Models & models, VramMeter & meter, Gltf & model, Front fr
         made.anatomy = study(skeleton, o.parts, surface(model, front).vertices);
     }
     std::vector<Animation> moves;
-    if (!o.animations.empty()) stage("motion", [&] { moves = animate(*models.motion, skeleton, made.anatomy.labels, made.anatomy.heading, o.animations, o.motion); });
+    if (!o.animations.empty()) stage("motion", [&] { moves = clips(models, skeleton, made.anatomy, surface(model, front).vertices, o); });
     stage("pack", [&] {
         if (o.rig) add_skeleton(model, front, skeleton, made.anatomy.names, skinning.get()[0]);
         if (!moves.empty()) add_animations(model, front, moves);
