@@ -14,7 +14,7 @@ static const char * USAGE =
     "       flito --motion MOTION.gguf --glb rigged.glb --animate NAME=PROMPT --out moving.glb\n"
     "  [--steps 4] [--seed 42] [--cut-again] (matting even if the image has transparency) [--cutout cut.png] (also saves what matting made)\n"
     "  [--faces 21000] [--atlas 2048] [--no-photo] [--no-normal-map] [--hollow] [--full-mesh all_faces.glb] [--repeat N]\n"
-    "  [--pose any|person|animal|limbless|object|building|none] (how --prompt is drawn) [--picture drawn.png] (also saves the drawing)\n"
+    "  [--pose any|person|animal|limbless|object|vehicle|building|none] (how --prompt is drawn) [--picture drawn.png] (also saves the drawing)\n"
     "  [--front x|z|-x|-z] (where the model of --glb looks; known if flito made it, else z)";
 
 int main(int argc, char ** argv) try {

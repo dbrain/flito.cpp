@@ -26,7 +26,7 @@ std::vector<int> prompt_tokens(const Tokenizer & tokenizer, const std::string & 
 
 // Adds what makes a picture easy to cut out, model and rig: a pose for that kind of thing, and an empty background. Words about
 // limbs grow limbs on whatever is drawn, so the kind matters: "any", which is safe for everything, "person", "animal",
-// "limbless" (worms, snakes), "object", "building" (mountains and trees too), or "none" for the prompt as it is.
+// "limbless" (worms, snakes), "object", "vehicle" (from the side, its front to the right: from the front, long things come out stubby), "building" (mountains and trees too), or "none" for the prompt as it is.
 std::string posed_prompt(const std::string & prompt, const std::string & kind);
 bool        is_pose(const std::string & kind);
 

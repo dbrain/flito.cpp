@@ -21,7 +21,7 @@
 //   rig (true: a skeleton and skinning weights), rig_seed,
 //   parts ([{"name": "wing", "motion": "flap", "count": 2}]: what it moves with; motion is spin, swing, flap, bob or none. The
 //     skeleton is chosen for having them, its bones are named after them and metadata.parts says how many were found),
-//   facing ("viewer", "right" or "left": where the front of the thing in the image points; from an image only. Its exact direction
+//   facing ("viewer", "right" or "left": where the front of the thing in the image points; "right" if pose is "vehicle". Its exact direction
 //     is measured on the model. Without it a vehicle seen from the side counts that side as its front),
 //   animations ({"walk": "An object walks forward."}: clips of two seconds, by name; they turn rig on;
 //     a skeleton that cannot be animated, such as a truck's, still returns the model, with metadata.animations_skipped).
@@ -378,7 +378,7 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
     if (!prompt.empty()) {
         if (s.draw.empty()) throw BadRequest("this server was started without --draw");
         if (prompt.size() > 4000) throw BadRequest("the prompt is longer than 4000 bytes");
-        if (!is_pose(pose)) throw BadRequest("pose must be any, person, animal, limbless, object, building, or none");
+        if (!is_pose(pose)) throw BadRequest("pose must be any, person, animal, limbless, object, vehicle, building, or none");
         j->prompt = posed_prompt(prompt, pose);
         j->drawing.seed = field<uint64_t>(r, "picture_seed", field<uint64_t>(r, "seed", j->drawing.seed));
     }
@@ -422,7 +422,7 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
         within(part.count, 0, 1000, "parts: count");
         o.parts.push_back(part);
     }
-    const std::string facing = field<std::string>(r, "facing", "");
+    const std::string facing = field<std::string>(r, "facing", !prompt.empty() && pose == "vehicle" ? "right" : "");
     if (!facing.empty()) {
         static const std::map<std::string, float> WAYS { { "viewer", 0.0f }, { "right", (float) M_PI / 2 }, { "left", -(float) M_PI / 2 } };
         if (!WAYS.count(facing)) throw BadRequest("facing must be viewer, right or left");

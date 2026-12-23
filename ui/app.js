@@ -158,13 +158,13 @@ const firstMotions = signal => {
 // What to do when a job is done. After a reload there is nothing but `pending`, and the model if its job is still known.
 const STEPS = {
   async shape(signal) {
-    const { next, matting } = pending, { job, bytes } = await arrival(signal);
+    const { next, matting, still } = pending, { job, bytes } = await arrival(signal);
     if (image && job.cutout_url) await api.cutout(next.job, signal).then(b => setCutout(b, matting), () => {}); // only a preview
     signal.throwIfAborted();
     before = pending = null;
     asked.clear();
     await put({ ...next, bytes, bare: bytes }, false);
-    if (!offered.rig) return;
+    if (!offered.rig || still) return; // walking would bend a vehicle; a motion can still be asked for
     running.again = () => run('Adding a skeleton and the first motions', firstMotions);
     await firstMotions(signal);
   },
@@ -191,10 +191,10 @@ const STEPS = {
 };
 
 function make() {
-  const picked = image, matting = el('matting').value, chosen = seed(), text = 'Making the shape and its colours';
+  const picked = image, matting = el('matting').value, chosen = seed(), text = 'Making the shape and its colours', still = drawn?.pose === 'vehicle';
   run(text, async signal => {
     const id = await api.generate(picked.blob, { seed: chosen, ...(matting && { matting }) }, signal);
-    expect(id, text, { step: 'shape', matting, next: { name: picked.name, prompts: {}, rigSeed: chosen, front: '', opened: false, job: id, gone: [] } });
+    expect(id, text, { step: 'shape', matting, still, next: { name: picked.name, prompts: {}, rigSeed: chosen, front: '', opened: false, job: id, gone: [] } });
     await STEPS.shape(signal);
   });
 }
