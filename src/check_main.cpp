@@ -105,7 +105,7 @@ int main(int argc, char ** argv) try {
     };
 
     printf("each stage on golden input\n");
-    const std::vector<float> rgba = prepare_rgba(load_image(image)), noise = make_noise(42);
+    const std::vector<float> rgba = prepare_rgba(load_image(image), true), noise = make_noise(42);
     ok &= compare("image", rgba, gold("cond_rgba"), 0.99999);
     ok &= compare("noise", noise, gold("noise"), 0.99999);
     ok &= compare("image tokens", encode(vec(gold("cond_rgba"))), gold("image_embeds"), 0.999);
@@ -132,7 +132,7 @@ int main(int argc, char ** argv) try {
 
     printf("whole chain from the image, %d steps\n", steps);
     const auto t0 = std::chrono::steady_clock::now();
-    std::vector<float> x = dit(encode(prepare_rgba(load_image(image))), make_noise(42));
+    std::vector<float> x = dit(encode(prepare_rgba(load_image(image), true)), make_noise(42));
     ok &= compare("latents", x, gold("latents"), 0.95);
     x = denorm(std::move(x));
     const std::vector<float> splat_occ = logits(structure("vox", x)), mesh_occ = logits(structure("mvox", x));

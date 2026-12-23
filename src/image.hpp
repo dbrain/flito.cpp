@@ -1,4 +1,4 @@
-// RGBA cut-out -> the 518 x 518 conditioning image, as FLiTo's demo prepares it, and the same crop at full size.
+// RGBA cut-out -> the 518 x 518 conditioning image, much as FLiTo's demo prepares it, and the same crop at full size.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -15,8 +15,9 @@ std::vector<uint8_t> encode_png(const Image & image, int channels = 4); // 3: wi
 constexpr int64_t MOST_PIXELS = 128 << 20;
 void check_image(const void * bytes, size_t n); // throws if it isn't an image or has more pixels than that; doesn't decode it
 
-// [4][518][518] straight RGBA in [0, 1], the object centered and spanning 0.8 of the side.
-std::vector<float> prepare_rgba(const Image & image);
+// [4][518][518] straight RGBA in [0, 1], the object centered and spanning 0.8 of the side. as_demo: like FLiTo's own, which centers the
+// photo instead, so that whatever stands off to one side comes out small.
+std::vector<float> prepare_rgba(const Image & image, bool as_demo = false);
 
 // The same square crop in the photo's own resolution, or a whole fraction of it so that side <= most. Premultiplied RGBA8.
 struct Photo { int side = 0; std::vector<uint8_t> rgba; };

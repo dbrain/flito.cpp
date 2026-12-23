@@ -291,6 +291,27 @@ function setCutout(blob, matting) {
   thumbs.forEach(URL.revokeObjectURL);
   thumbs = [URL.createObjectURL(image.blob), blob ? URL.createObjectURL(blob) : ''];
   refresh();
+  if (blob) trimmed(blob).then(small => {
+    if (cutout?.blob !== blob) return;
+    URL.revokeObjectURL(thumbs[1]);
+    thumbs[1] = URL.createObjectURL(small);
+    refresh();
+  }, console.error);
+}
+async function trimmed(blob) { // only what is left of the picture, as the shape is made from that
+  const bitmap = await createImageBitmap(blob), scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height)), canvas = document.createElement('canvas');
+  const w = canvas.width = Math.max(1, Math.round(bitmap.width * scale)), h = canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const pen = canvas.getContext('2d', { willReadFrequently: true });
+  pen.drawImage(bitmap, 0, 0, w, h);
+  bitmap.close();
+  const { data } = pen.getImageData(0, 0, w, h);
+  let [x0, y0, x1, y1] = [w, h, -1, -1];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (data[(y * w + x) * 4 + 3] > 24) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = y; }
+  if (x1 < 0) return blob;
+  const edge = Math.round(Math.max(x1 - x0, y1 - y0) * 0.04) + 1, kept = pen.getImageData(x0 - edge, y0 - edge, x1 - x0 + 1 + 2 * edge, y1 - y0 + 1 + 2 * edge);
+  canvas.width = kept.width; canvas.height = kept.height;
+  pen.putImageData(kept, 0, 0);
+  return new Promise((done, failed) => canvas.toBlob(b => b ? done(b) : failed(new Error('no picture')), 'image/png'));
 }
 function showCutout() {
   const matting = el('matting').value;

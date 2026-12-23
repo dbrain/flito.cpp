@@ -140,7 +140,23 @@ std::optional<Tube> tube(const Mesh & model) {
     std::vector<float> run(SLICES);
     for (int k = 1; k < SLICES; k++) run[k] = run[k - 1] + length(middle[k] - middle[k - 1]);
     const float whole = run.back(), typical = sorted[SLICES / 2];
-    if (whole < 6 * typical || sorted[SLICES * 95 / 100] > 2.2f * typical) return {}; // a slice that is this wide goes through the body twice
+    if (whole < 6 * typical) return {};
+    // A slice in two pieces goes through the body twice: it touches itself. One that is only wide may have had a large meal
+    constexpr int COARSE = 24;
+    std::vector<int> part(n);
+    for (int i = 0; i < n; i++) part[i] = i;
+    auto top = [&](int i) { while (part[i] != i) i = part[i] = part[part[i]]; return i; };
+    auto coarse = [&](int i) { return (int) (slice(i) * COARSE / SLICES); };
+    for (int i = 0; i < n; i++) if (std::isfinite(a[i])) for (int k : next[i]) if (coarse(i) == coarse(k)) part[top(i)] = top(k);
+    std::vector<std::map<int, int>> pieces(COARSE);
+    for (int i = 0; i < n; i++) if (std::isfinite(a[i])) pieces[coarse(i)][top(i)]++;
+    int doubled = 0;
+    for (const auto & p : pieces) {
+        int most = 0, second = 0, all = 0;
+        for (const auto & [id, size] : p) { all += size; if (size > most) { second = most; most = size; } else second = std::max(second, size); }
+        doubled += second > all / 4;
+    }
+    if (doubled > 1) return {};
 
     const int joints = std::clamp((int) (whole / (1.2f * typical)), 10, 24);
     for (int j = 0; j < joints; j++) {

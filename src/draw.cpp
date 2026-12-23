@@ -6,7 +6,7 @@ static const std::map<std::string, const char *> POSES = {
     { "person",   "full body character reference, standing upright in a relaxed A-pose, facing the camera, both arms straight and held out diagonally away from the body, "
                   "hands open and empty, palms facing the camera, all fingers straight and spread wide apart, legs straight and apart, clear space between arms and torso and between the legs" },
     { "animal",   "full body creature reference, standing in a calm neutral pose, the whole body seen from the side at a slight angle, every limb straight, apart from the others and clearly visible" },
-    { "limbless", "a stout thick-bodied figure of it, the complete body from the head at the left to the tail at the right, evenly thick, in two gentle S-shaped bends, no coils and no loops, seen from the side and slightly above" },
+    { "limbless", "its thick stout body complete from the head at the left to the tail at the right, in two gentle S-shaped bends, no coils and no loops, seen from the side and slightly above" },
     { "object",   "the complete object, upright, seen from a three-quarter angle that shows its full length and shape" },
     { "vehicle",  "the complete vehicle seen exactly from the side in a level profile view, its front end pointing to the right, at rest and level, every part still and sharply defined, only the vehicle itself" },
     { "building", "the complete structure standing alone, from its base to its very top, seen from a distance at a slight angle" },

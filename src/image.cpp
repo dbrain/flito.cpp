@@ -36,12 +36,12 @@ struct AreaWeights {
 };
 
 struct Crop { int left, top, size; double fill; };
-Crop crop_of(const unsigned char * rgba, int w, int h, double fill) {
+Crop crop_of(const unsigned char * rgba, int w, int h, double fill, bool as_demo) {
     int x0 = w, x1 = -1, y0 = h, y1 = -1;
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
         if (rgba[(y * (size_t) w + x) * 4 + 3] / 255.0 > 0.8) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
     if (x1 < 0) throw std::runtime_error("the image's alpha channel is empty: the object must be cut out");
-    const double cx = w / 2.0, cy = h / 2.0;
+    const double cx = as_demo ? w / 2.0 : (x0 + x1) / 2.0, cy = as_demo ? h / 2.0 : (y0 + y1) / 2.0;
     const double box = 2 * std::max({ std::abs(x1 - cx), std::abs(x0 - cx), std::abs(y1 - cy), std::abs(y0 - cy) });
     const int size = (int) (box / fill);
     if (size < 1) throw std::runtime_error("the object in the image is too small");
@@ -51,10 +51,10 @@ Crop crop_of(const unsigned char * rgba, int w, int h, double fill) {
 
 } // namespace
 
-std::vector<float> prepare_rgba(const Image & image) {
+std::vector<float> prepare_rgba(const Image & image, bool as_demo) {
     const unsigned char * rgba = image.rgba.data();
     const int w = image.width, h = image.height;
-    const auto [left, top, size, fill] = crop_of(rgba, w, h, 0.8);
+    const auto [left, top, size, fill] = crop_of(rgba, w, h, 0.8, as_demo);
     (void) fill;
 
     std::vector<double> src((size_t) size * size * 4, 0.0); // premultiplied
@@ -88,7 +88,7 @@ std::vector<float> prepare_rgba(const Image & image) {
 }
 
 Photo prepare_photo(const Image & image, int most) {
-    const Crop c = crop_of(image.rgba.data(), image.width, image.height, 0.8);
+    const Crop c = crop_of(image.rgba.data(), image.width, image.height, 0.8, false);
     const int k = (c.size + most - 1) / most; // whole pixels are averaged when the photo is larger than needed
     Photo p;
     p.side = c.size / k;
