@@ -15,12 +15,14 @@ struct PipelineOptions {
     std::vector<int> lods; // more models of the same object, with these many faces
     bool fill = true;
     bool cut_again = false; // matting even if the image has transparency
+    bool drawing = false;   // the image is a drawing on paper: matting with cut_drawing, which needs no model
     bool textured = true;   // else only the shape: no colours, no unwrap
     bool rig = false;       // a skeleton and skinning weights
     uint64_t rig_seed = 42;
     std::vector<Part> parts; // what the skeleton should have; with these it is made up to RIG_TRIES times and the best one kept
     static constexpr int RIG_TRIES = 6;
     std::optional<float> facing; // the way it looks in the image, as Anatomy::heading; what the shape says decides the rest
+    bool limbless = false;  // a snake or a worm: gets a plain chain of bones and is laid on the ground. A rig mostly notices by itself
     std::vector<Prompt> animations; // each becomes a clip of the model; needs the rig
     MotionOptions motion;
     TextureOptions texture;

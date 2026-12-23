@@ -1,6 +1,7 @@
 // Around the matting networks: the resizing each was trained with, and the object's own colour along its edge.
 #include "matte.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
@@ -235,7 +236,154 @@ void grow(std::vector<float> & mask, int w, int h, int r) { // shrinks it if r <
     }
 }
 
+void apply(Image & image, std::vector<float> & mask, const MatteOptions & o) {
+    const int w = image.width, h = image.height;
+    if (o.offset) grow(mask, w, h, o.offset);
+    if (o.blur > 0) mask = blur(mask, w, h, 1, o.blur);
+    if (o.refine && o.result != MatteOptions::Result::Mask) clean_edges(image, mask);
+    #pragma omp parallel for schedule(static)
+    for (size_t i = 0; i < mask.size(); i++) {
+        unsigned char * p = &image.rgba[i * 4];
+        const float m = mask[i];
+        const unsigned char a = (unsigned char) std::lround(m * 255);
+        if (o.result == MatteOptions::Result::Mask) for (int c = 0; c < 3; c++) p[c] = a;
+        if (o.result == MatteOptions::Result::Color) for (int c = 0; c < 3; c++) p[c] = (unsigned char) std::lround(p[c] * m + o.color[c] * (1 - m));
+        p[3] = o.result == MatteOptions::Result::Cutout ? a : 255;
+    }
+}
+
+// Paper is never lit evenly: its colour as a smooth function of the place, fitted to what looks like the edge of the picture
+struct Paper {
+    double k[3][6] = {};
+    static std::array<double, 6> terms(double x, double y) { return { 1, x, y, x * x, x * y, y * y }; }
+    float at(int c, double x, double y) const { const auto t = terms(x, y); double r = 0; for (int i = 0; i < 6; i++) r += k[c][i] * t[i]; return (float) std::clamp(r, 1.0, 255.0); }
+    explicit Paper(const Image & image) {
+        constexpr int GRID = 96, EDGE = 5;
+        struct Sample { double x, y; float v[3]; };
+        std::vector<Sample> all;
+        std::vector<float> edge[3];
+        for (int j = 0; j < GRID; j++) for (int i = 0; i < GRID; i++) {
+            const double x = (i + 0.5) / GRID, y = (j + 0.5) / GRID;
+            const unsigned char * p = &image.rgba[((size_t) (y * image.height) * image.width + (size_t) (x * image.width)) * 4];
+            all.push_back({ x, y, { (float) p[0], (float) p[1], (float) p[2] } });
+            if (std::min({ i, j, GRID - 1 - i, GRID - 1 - j }) < EDGE) for (int c = 0; c < 3; c++) edge[c].push_back(p[c]);
+        }
+        for (int c = 0; c < 3; c++) { std::nth_element(edge[c].begin(), edge[c].begin() + edge[c].size() / 2, edge[c].end()); k[c][0] = edge[c][edge[c].size() / 2]; }
+        for (int round = 0; round < 8; round++) {
+            const int n = round < 2 ? 1 : round < 5 ? 3 : 6; // flat, sloping, curved
+            const float close = round < 5 ? 45 : 25;
+            double m[6][6] = {}, b[3][6] = {};
+            int used = 0;
+            for (const Sample & s : all) {
+                bool paper = true;
+                for (int c = 0; c < 3; c++) paper &= std::fabs(s.v[c] - at(c, s.x, s.y)) < close;
+                if (!paper) continue;
+                used++;
+                const auto t = terms(s.x, s.y);
+                for (int i = 0; i < n; i++) { for (int j = 0; j < n; j++) m[i][j] += t[i] * t[j]; for (int c = 0; c < 3; c++) b[c][i] += t[i] * s.v[c]; }
+            }
+            if (used < (int) all.size() / 12) return;
+            for (int i = 0; i < n; i++) m[i][i] += 1e-6;
+            for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) if (j != i) { // Gauss-Jordan; the matrix is positive definite
+                const double f = m[j][i] / m[i][i];
+                for (int e = 0; e < n; e++) m[j][e] -= f * m[i][e];
+                for (int c = 0; c < 3; c++) b[c][j] -= f * b[c][i];
+            }
+            for (int c = 0; c < 3; c++) for (int i = 0; i < 6; i++) k[c][i] = i < n ? b[c][i] / m[i][i] : 0;
+        }
+    }
+};
+// Drops the connected parts of a mask that are smaller than a share of the largest one, or, given the ink, much fainter than the darkest
+void drop_small(std::vector<float> & mask, int w, int h, double share, const std::vector<float> * ink = nullptr) {
+    constexpr float FAINT = 0.35f;
+    std::vector<float> darkest;
+    std::vector<int> part(mask.size(), -1), open;
+    std::vector<size_t> size;
+    for (size_t s = 0; s < mask.size(); s++) if (mask[s] > 0 && part[s] < 0) {
+        const int id = (int) size.size();
+        size.push_back(0);
+        darkest.push_back(0);
+        open.assign(1, (int) s);
+        part[s] = id;
+        while (!open.empty()) {
+            const int i = open.back(), x = i % w, y = i / w;
+            open.pop_back();
+            size[id]++;
+            if (ink) darkest[id] = std::max(darkest[id], (*ink)[i]);
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) if (x + dx >= 0 && x + dx < w && y + dy >= 0 && y + dy < h)
+                if (const int k = i + dy * w + dx; mask[k] > 0 && part[k] < 0) { part[k] = id; open.push_back(k); }
+        }
+    }
+    if (size.empty()) return;
+    const double least = share * *std::max_element(size.begin(), size.end());
+    const float dark = FAINT * *std::max_element(darkest.begin(), darkest.end());
+    for (size_t i = 0; i < mask.size(); i++) if (mask[i] > 0 && (size[part[i]] < least || darkest[part[i]] < dark)) mask[i] = 0;
+}
+
 } // namespace
+
+void cut_drawing(Image & image, const MatteOptions & o) {
+    constexpr float INK = 26;
+    const int w = image.width, h = image.height, side = std::max(w, h);
+    const int gap = std::max(1, side * 6 / 1000), line = std::max(1, side * 3 / 1000); // outlines close over gaps twice as wide; lines grow by this on each side
+    const size_t n = (size_t) w * h;
+    #pragma omp parallel for schedule(static)
+    for (size_t i = 0; i < n; i++) { unsigned char * p = &image.rgba[i * 4]; for (int c = 0; c < 3; c++) p[c] = (unsigned char) ((p[c] * p[3] + 255 * (255 - p[3]) + 127) / 255); p[3] = 255; } // drawn on nothing is drawn on white
+    const Paper paper(image);
+    const bool light = paper.at(0, 0.5, 0.5) + paper.at(1, 0.5, 0.5) + paper.at(2, 0.5, 0.5) > 270; // else it is no paper but a dark ground
+    std::vector<float> ink(n);
+    #pragma omp parallel for schedule(static)
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        const size_t i = (size_t) y * w + x;
+        for (int c = 0; c < 3; c++) {
+            const float back = paper.at(c, (x + 0.5) / w, (y + 0.5) / h), v = image.rgba[i * 4 + c];
+            ink[i] = std::max(ink[i], std::fabs(v - back) * (light ? 255 / std::max(back, 40.0f) : 1));
+            if (light) image.rgba[i * 4 + c] = (unsigned char) std::lround(std::min(v / back * 250, 255.0f)); // as on white paper in even light
+        }
+    }
+    ink = blur(ink, w, h, 1, std::max(1, side / 1000));
+    std::vector<float> lines(n);
+    for (size_t i = 0; i < n; i++) lines[i] = ink[i] > INK;
+    drop_small(lines, w, h, 0.002, &ink); // dust, the paper's grain and shadows
+    if (std::none_of(lines.begin(), lines.end(), [](float v) { return v > 0; })) throw std::runtime_error("there is nothing drawn on the paper");
+
+    // The paper outside is what can be reached from the edge; what an outline goes around belongs to the drawing
+    std::vector<float> shut = lines;
+    grow(shut, w, h, gap);
+    std::vector<int> open;
+    std::vector<float> mask(n, 1);
+    auto visit = [&](size_t i) { if (mask[i] > 0 && shut[i] == 0) { mask[i] = 0; open.push_back((int) i); } };
+    for (int x = 0; x < w; x++) { visit(x); visit((size_t) (h - 1) * w + x); }
+    for (int y = 0; y < h; y++) { visit((size_t) y * w); visit((size_t) y * w + w - 1); }
+    while (!open.empty()) {
+        const int i = open.back(), x = i % w;
+        open.pop_back();
+        if (x) visit(i - 1);
+        if (x < w - 1) visit(i + 1);
+        if (i >= w) visit(i - w);
+        if (i + w < (int) n) visit(i + w);
+    }
+    grow(mask, w, h, -gap);
+
+    std::vector<float> thick = lines;
+    grow(thick, w, h, line); // a pen's line makes a limb too thin to stand on
+    const std::vector<unsigned char> from = image.rgba;
+    #pragma omp parallel for schedule(dynamic, 16)
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        const size_t i = (size_t) y * w + x;
+        if (mask[i] > 0 || thick[i] == 0) continue;
+        size_t best = i;
+        for (int dy = std::max(-line, -y); dy <= std::min(line, h - 1 - y); dy++) for (int dx = std::max(-line, -x); dx <= std::min(line, w - 1 - x); dx++)
+            if (const size_t k = i + (ptrdiff_t) dy * w + dx; ink[k] > ink[best]) best = k;
+        std::copy(&from[best * 4], &from[best * 4] + 3, &image.rgba[i * 4]);
+    }
+    for (size_t i = 0; i < n; i++) mask[i] = std::max(mask[i], thick[i]);
+    drop_small(mask, w, h, 0.02);
+    if (o.invert) for (float & v : mask) v = 1 - v;
+    MatteOptions rest = o;
+    rest.refine = false; // the edge has the pen's colour already
+    apply(image, mask, rest);
+}
 
 std::string matte_name(const Weights & file) { return file.text("general.architecture"); }
 std::vector<float> matte_mask(const Weights & file, const std::vector<float> & rgb) {
@@ -259,16 +407,5 @@ void cut_out(const Weights & file, Image & image, const MatteOptions & o) {
         const float v = std::clamp(mask[i], 0.0f, 1.0f);
         mask[i] = std::clamp(((o.invert ? 1 - v : v) - (1 - o.sensitivity)) / std::max(o.sensitivity, 1e-4f), 0.0f, 1.0f);
     }
-    if (o.offset) grow(mask, w, h, o.offset);
-    if (o.blur > 0) mask = blur(mask, w, h, 1, o.blur);
-    if (o.refine && o.result != MatteOptions::Result::Mask) clean_edges(image, mask);
-    #pragma omp parallel for schedule(static)
-    for (size_t i = 0; i < mask.size(); i++) {
-        unsigned char * p = &image.rgba[i * 4];
-        const float m = mask[i];
-        const unsigned char a = (unsigned char) std::lround(m * 255);
-        if (o.result == MatteOptions::Result::Mask) for (int c = 0; c < 3; c++) p[c] = a;
-        if (o.result == MatteOptions::Result::Color) for (int c = 0; c < 3; c++) p[c] = (unsigned char) std::lround(p[c] * m + o.color[c] * (1 - m));
-        p[3] = o.result == MatteOptions::Result::Cutout ? a : 255;
-    }
+    apply(image, mask, o);
 }

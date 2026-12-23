@@ -23,3 +23,6 @@ struct MatteOptions {
 };
 // The networks see 1024 x 1024 whatever the image's size, so only time and RAM grow with it.
 void cut_out(const Weights & file, Image & image, const MatteOptions & options = {});
+// For a drawing on paper, without a network: takes away the paper around it but keeps what the outlines enclose, which the networks
+// drop as background. Evens out the light on the paper and makes thin lines sturdier.
+void cut_drawing(Image & image, const MatteOptions & options = {});

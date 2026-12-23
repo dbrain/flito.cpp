@@ -21,13 +21,16 @@
 //   rig (true: a skeleton and skinning weights), rig_seed,
 //   parts ([{"name": "wing", "motion": "flap", "count": 2}]: what it moves with; motion is spin, swing, flap, bob or none. The
 //     skeleton is chosen for having them, its bones are named after them and metadata.parts says how many were found),
-//   facing ("viewer", "right" or "left": where the front of the thing in the image points; "right" if pose is "vehicle". Its exact direction
+//   facing ("viewer", "right" or "left": where the front of the thing in the image points; "right" if pose is "vehicle", "left" if "limbless". Its exact direction
 //     is measured on the model. Without it a vehicle seen from the side counts that side as its front),
+//   limbless (true: a snake or a worm. It is laid on the ground, gets a chain of bones and computed clips: anything that travels, an
+//     attack, or else resting. The default if pose is "limbless"; otherwise the skeleton mostly tells),
 //   animations ({"walk": "An object walks forward."}: clips of two seconds, by name; they turn rig on;
 //     a skeleton that cannot be animated, such as a truck's, still returns the model, with metadata.animations_skipped).
 //   texture (false: only the shape, no colours or unwrap),
 //   remove_background (true: matting even if the image has transparency),
-//   matting ("rmbg" or "ben3", whichever --matte files were passed; the first one is the default).
+//   matting ("rmbg" or "ben3", whichever --matte files were passed; the first one is the default. "drawing" is for a drawing on paper,
+//     whatever the files: it keeps what the outlines enclose and makes thin lines sturdier).
 // An image without transparency has its background removed first; naming a matting model does that to any image. What needs a
 // network that was not passed is refused. Only the networks a job uses are loaded.
 // /v1/matte also knows: sensitivity (0 to 1; less drops what the network is unsure about), mask_offset (pixels, grows or shrinks
@@ -95,7 +98,7 @@ public:
     int gpu_idle = 30, ram_idle = 900, wait_for_gpu = 60, steps = 4;
     static constexpr size_t QUEUE = 16, KEEP = 32; // finished jobs stay fetchable until this many newer ones
 
-    std::vector<std::string> matte_names() const { std::vector<std::string> n; for (auto & m : mattes) n.push_back(m.first); return n; }
+    std::vector<std::string> matte_names() const { std::vector<std::string> n; for (auto & m : mattes) n.push_back(m.first); n.push_back("drawing"); return n; }
     void start() { worker_ = std::thread([this] { work(); }); }
     void stop() {
         { std::lock_guard<std::mutex> l(m_); stop_ = true; }
@@ -258,11 +261,11 @@ private:
         } else {
             Image image = j->prompt.empty() ? decode_image(j->image.data(), j->image.size()) : std::move(drawn);
             const bool cut = j->kind == Job::Kind::Matte || j->options.cut_again || is_opaque(image);
-            const Weights * matte = cut ? use_matte(j->matting) : nullptr;
+            const Weights * matte = cut && !j->options.drawing ? use_matte(j->matting) : nullptr;
             if (j->kind == Job::Kind::Matte) {
                 const auto t = Clock::now();
                 keep_gpu_pool();
-                cut_out(*matte, image, j->matte);
+                if (matte) cut_out(*matte, image, j->matte); else cut_drawing(image, j->matte);
                 trim_gpu_pool();
                 using Result = MatteOptions::Result;
                 png = encode_png(image, j->matte.result == Result::Cutout ? 4 : j->matte.result == Result::Color ? 3 : 1);
@@ -398,8 +401,10 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
     o.cut_again = !j->matting.empty() || field(r, "remove_background", false) || !prompt.empty();
     if (j->matting.empty() && !s.mattes.empty()) j->matting = s.mattes[0].first;
     const auto names = s.matte_names();
-    if (o.cut_again && s.mattes.empty() && kind != Job::Kind::Draw) throw BadRequest("this server was started without --matte");
+    o.drawing = j->matting == "drawing";
+    if (o.cut_again && s.mattes.empty() && !o.drawing && kind != Job::Kind::Draw) throw BadRequest("this server was started without --matte");
     if (!field<std::string>(r, "matting", "").empty() && std::find(names.begin(), names.end(), j->matting) == names.end()) throw BadRequest("this server has no matting model called " + j->matting);
+    o.limbless = field(r, "limbless", !prompt.empty() && pose == "limbless");
     o.rig = field(r, "rig", false);
     o.rig_seed = field<uint64_t>(r, "rig_seed", o.seed);
     o.motion.seed = o.seed;
@@ -422,7 +427,7 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
         within(part.count, 0, 1000, "parts: count");
         o.parts.push_back(part);
     }
-    const std::string facing = field<std::string>(r, "facing", !prompt.empty() && pose == "vehicle" ? "right" : "");
+    const std::string facing = field<std::string>(r, "facing", prompt.empty() ? "" : pose == "vehicle" ? "right" : pose == "limbless" ? "left" : "");
     if (!facing.empty()) {
         static const std::map<std::string, float> WAYS { { "viewer", 0.0f }, { "right", (float) M_PI / 2 }, { "left", -(float) M_PI / 2 } };
         if (!WAYS.count(facing)) throw BadRequest("facing must be viewer, right or left");

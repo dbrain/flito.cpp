@@ -9,7 +9,7 @@ IMG=flito-dev:builder
 HANDOFF="${FLITO_HANDOFF:-/home/dbrain/handoffs/docker/flito}"
 run() {
   local gpu
-  gpu="$(nvidia-smi --query-gpu=name,uuid --format=csv,noheader | awk -F', ' '$1 ~ /RTX 3060$/ {print $2; exit}')"
+  gpu="$(nvidia-smi --query-gpu=name,uuid --format=csv,noheader | awk -F', ' '$1 ~ /RTX 3060$/ && !n++ {print $2}')"
   [ -n "$gpu" ] || { echo "no RTX 3060 found" >&2; exit 1; }
   docker run --rm --pid=host --gpus "device=$gpu" -e CUDA_VISIBLE_DEVICES="$gpu" --user "$(id -u):$(id -g)" \
     -v "$PWD:$PWD" -v "$HANDOFF:/handoff:ro" -v "$PWD/build/.ccache:/ccache" -w "$PWD" "$IMG" "$@"

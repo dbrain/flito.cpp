@@ -73,6 +73,8 @@ Notes:
 - `pipeline.cpp` is the whole job. The CPU simplifies (meshoptimizer) and unwraps (xatlas), both in pieces on all cores, while
   the GPU decodes the splats and makes the skeleton, and spreads the skinning weights while the GPU makes the motion. The GPU never
   waits for it, and two networks at once would only raise the peak. `texture.cu` bakes at the end. Its header explains how the photo is fitted and colours are matched.
+- `crawl.cpp` gives snakes and worms a chain of bones read off the shape, lays them on the ground and computes their clips (`"limbless"` in a request)
+- `cut_drawing` in `matte.cpp` cuts a drawing out of its paper and keeps what the outlines enclose (`"matting": "drawing"`)
 - `facing.cpp` finds which way a vehicle points: a request's `"facing"` says roughly (`"right"` for one drawn from the side), the shape's mirror symmetry
   says exactly. Without it the side that the image shows counts as the front.
 - `gltf.cpp` writes our models and adds skeletons and clips to any .glb. `game_asset.cpp` is Paperworld's contract, for `/v1/image-to-rig`.

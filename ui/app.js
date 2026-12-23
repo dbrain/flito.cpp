@@ -5,6 +5,7 @@ import { createViewer } from './viewer.js';
 
 const el = id => document.getElementById(id);
 const FIRST = { Walk: 'An object walks forward.', Wave: 'An object waves its right hand.' };
+const FIRST_CRAWL = { Slither: 'An object slithers forward.', Rest: 'An object rests with its head up.' }; // for a snake or a worm, whose clips are computed
 const IDEAS = { Idle: 'An object stands idle and breathes.', Run: 'An object runs.', Jump: 'An object jumps up.', Attack: 'An object attacks with a swing of its arm.', Dance: 'An object dances happily.', Bow: 'An object bows down.' };
 
 // The character on screen. bytes is always a whole .glb as the service returned it; the export is just that.
@@ -85,7 +86,7 @@ const bareOf = m => m.bare ??= !m.about.joints ? m.bytes : m.about.removable ? w
 // ---- what a reload or a sleeping phone must not lose: which job is waited for, and whose result is on screen. The service keeps both.
 
 const KEY = 'flito';
-const facts = ({ name, prompts, rigSeed, front, opened, job, gone }) => ({ name, prompts, rigSeed, front, opened, job, gone });
+const facts = ({ name, prompts, rigSeed, front, opened, crawls, job, gone }) => ({ name, prompts, rigSeed, front, opened, crawls, job, gone });
 function remember() {
   try { sessionStorage.setItem(KEY, JSON.stringify({ shown: model?.job ? facts(model) : null, pending })); } catch { /* private mode: a reload starts afresh */ }
 }
@@ -140,7 +141,8 @@ function choose(index) {
   refresh();
 }
 const seed = () => Math.min(4294967295, Math.max(0, Math.trunc(+el('seed').value) || 0));
-const settings = m => ({ rig_seed: m.rigSeed, ...(m.front && { front: m.front }) });
+const CRAWLS = { limbless: true, facing: 'left' }; // as it is drawn
+const settings = m => ({ rig_seed: m.rigSeed, ...(m.front && { front: m.front }), ...(m.crawls && CRAWLS) });
 
 // Adds a skeleton and these motions. Afterwards the clip called play is shown, null for the rest pose.
 async function bring(text, base, next, prompts, play, signal, more) {
@@ -152,7 +154,7 @@ async function bring(text, base, next, prompts, play, signal, more) {
 const firstMotions = signal => {
   const text = 'Adding a skeleton and the first motions';
   step(text);
-  return bring(text, model, model, FIRST, 'Walk', signal, { first: true });
+  return bring(text, model, model, model.crawls ? FIRST_CRAWL : FIRST, model.crawls ? 'Slither' : 'Walk', signal, { first: true });
 };
 
 // What to do when a job is done. After a reload there is nothing but `pending`, and the model if its job is still known.
@@ -191,10 +193,10 @@ const STEPS = {
 };
 
 function make() {
-  const picked = image, matting = el('matting').value, chosen = seed(), text = 'Making the shape and its colours', still = drawn?.pose === 'vehicle';
+  const picked = image, matting = el('matting').value, chosen = seed(), text = 'Making the shape and its colours', still = drawn?.pose === 'vehicle', crawls = drawn?.pose === 'limbless';
   run(text, async signal => {
-    const id = await api.generate(picked.blob, { seed: chosen, ...(matting && { matting }) }, signal);
-    expect(id, text, { step: 'shape', matting, still, next: { name: picked.name, prompts: {}, rigSeed: chosen, front: '', opened: false, job: id, gone: [] } });
+    const id = await api.generate(picked.blob, { seed: chosen, ...(matting && { matting }), ...(crawls && CRAWLS) }, signal);
+    expect(id, text, { step: 'shape', matting, still, next: { name: picked.name, prompts: {}, rigSeed: chosen, front: '', opened: false, crawls, job: id, gone: [] } });
     await STEPS.shape(signal);
   });
 }
@@ -425,7 +427,7 @@ for (const b of document.querySelectorAll('#static button')) b.onclick = () => r
 
 api.health().then(h => {
   offered = h.runtime;
-  const names = { ben3: 'BEN3 (cleaner edges)', rmbg: 'RMBG-2.0 (keeps loose hair)' };
+  const names = { ben3: 'BEN3 (cleaner edges)', rmbg: 'RMBG-2.0 (keeps loose hair)', drawing: 'Drawing on paper (keeps the white inside)' };
   for (const m of h.runtime.matting ?? []) el('matting').add(new Option(names[m] ?? m, m));
   refresh();
 }, e => { if (!running) say(e.message, true, () => location.reload()); });

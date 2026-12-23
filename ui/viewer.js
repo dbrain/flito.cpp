@@ -46,6 +46,7 @@ export function createViewer(box, onTime) {
   let holder = null, model = null, clips = [], mixer = null, action = null, root = null, bones = null, dots = null, wires = [], front = 'z';
   let showBones = false, showWires = false, follows = false;
   const start = new THREE.Vector3(), moved = new THREE.Vector3(), v = new THREE.Vector3();
+  const course = new THREE.Vector3(), gone = new THREE.Vector3(); // from the start of the clip to its end; and the rounds before this one
   const clock = new THREE.Timer();
   dark.addEventListener('change', theme);
   theme();
@@ -53,14 +54,15 @@ export function createViewer(box, onTime) {
   const rootAt = to => root ? root.getWorldPosition(to) : to.set(0, 0, 0);
   function carry() { // the camera goes with a character that walks off
     v.set(0, 0, 0);
-    if (follows) { rootAt(v).sub(start); v.y = 0; }
+    if (follows) { rootAt(v).sub(start); v.y = 0; v.copy(course).multiplyScalar(v.dot(course) / course.lengthSq()); } // without its swaying
     const dx = v.x - moved.x, dz = v.z - moved.z;
     if (!dx && !dz) return;
     moved.copy(v);
     for (const p of [camera.position, controls.target]) { p.x += dx; p.z += dz; }
     place.position.set(v.x, 0, v.z);
-    grid.position.x = Math.round(v.x / CELL) * CELL;
-    grid.position.z = Math.round(v.z / CELL) * CELL;
+    // The floor goes on where the last round of the clip ended
+    grid.position.x = v.x - THREE.MathUtils.euclideanModulo(v.x + gone.x, CELL);
+    grid.position.z = v.z - THREE.MathUtils.euclideanModulo(v.z + gone.z, CELL);
   }
   function free(object) {
     object.traverse(o => {
@@ -150,7 +152,9 @@ export function createViewer(box, onTime) {
         rootAt(i ? to : from);
         if (i) far = Math.max(far, Math.hypot(to.x - from.x, to.z - from.z));
       }
-      follows = far > SIZE * 0.3;
+      course.copy(to).sub(from).setY(0);
+      gone.set(0, 0, 0);
+      follows = far > SIZE * 0.3 && course.length() > SIZE * 0.2;
       mixer.setTime(at);
     } else follows = false;
     holder.updateMatrixWorld(true);
@@ -216,7 +220,9 @@ export function createViewer(box, onTime) {
   renderer.setAnimationLoop(now => {
     clock.update(now);
     if (action && playing) {
+      const before = action.time;
       mixer.update(Math.min(clock.getDelta(), 0.1) * speed);
+      if (follows && action.time < before) gone.add(course);
       holder.updateMatrixWorld(true);
       carry();
       onTime(action.time / action.getClip().duration);

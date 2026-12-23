@@ -406,11 +406,12 @@ Anatomy study(const Skeleton & s, const std::vector<Part> & parts, const std::ve
     }
     const bool limbless = fish ? spine.size() >= 3 : !spins && !has_limbs && spine.size() >= 4 && (wishes.empty() ? parts.empty() && !shaped && straight > 0.8f : straight > 0.55f);
     if (limbless) {
-        // From head to tail: the end that is thicker, or else the higher one, is the head
+        // From head to tail: the end that is higher, or else the thicker one, is the head
         std::vector<int> line = spine;
         const std::array<float, 2> thick = ends(b, line, surface);
         const float high = b.at[line.front()][2] - b.at[line.back()][2];
-        const bool turned = std::fabs(high) < 0.25f * b.size && std::max(thick[0], thick[1]) > 1.35f * std::min(thick[0], thick[1]) ? thick[0] < thick[1] : high < 0;
+        const bool level = std::fabs(high) < 0.25f * b.size, thicker = std::max(thick[0], thick[1]) > 1.35f * std::min(thick[0], thick[1]);
+        const bool turned = !level ? high < 0 : thicker ? thick[0] < thick[1] : b.at[line.front()][1] > b.at[line.back()][1]; // pictures mostly have it on the left
         if (turned && !fish) std::reverse(line.begin(), line.end());
         V3 ahead = b.at[line.front()] - b.at[line.back()];
         if (facing && ahead[0] * std::cos(*facing) + ahead[1] * std::sin(*facing) < 0) {
@@ -420,6 +421,7 @@ Anatomy study(const Skeleton & s, const std::vector<Part> & parts, const std::ve
         }
         if (fish) a.heading = along;
         else if (std::hypot(ahead[0], ahead[1]) > 0.4f * b.size) a.heading = std::atan2(ahead[1], ahead[0]);
+        if (!fish) a.crawls = line;
         const size_t n = line.size();
         int tail = -1, head = -1;
         for (const Wish & w : wishes) { if (w.kind == Kind::Tail && tail < 0) tail = w.part; if (w.kind == Kind::Head && head < 0) head = w.part; a.found += w.kind == Kind::Body; }

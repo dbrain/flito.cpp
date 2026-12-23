@@ -18,6 +18,7 @@ struct Anatomy {
     std::vector<std::string> names;  // the same made unique, for the file
     std::vector<char> sheet;         // joints of wings and fins, whose surface is far from the bone and still belongs to it
     std::vector<MovingBone> moving;
+    std::vector<int> crawls;         // for snakes and worms: the joints of the body from head to tail
     float heading = 0;               // radians about the up axis from the photo's side to where the creature looks, counterclockwise
     int wanted = 0, found = 0;       // of the parts that a skeleton can show
     float score = 0;                 // for comparing skeletons of the same model

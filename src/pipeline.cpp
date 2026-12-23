@@ -1,4 +1,5 @@
 #include "pipeline.hpp"
+#include "crawl.hpp"
 #include "facing.hpp"
 #include "generator.hpp"
 #include "glb.hpp"
@@ -43,22 +44,49 @@ struct Rigged {
     Rig rig;
     Anatomy anatomy;
     std::optional<float> facing;
+    std::optional<Tube> body; // of a snake or a worm; replaces the network's skeleton
     int tries = 0;
+    bool as_tube(const Mesh & model, const PipelineOptions & o) {
+        body = tube(model);
+        if (!body) return false;
+        for (int round = 0; round < 2; round++) { // the head is the root
+            anatomy = study(body->skeleton, o.parts, model.vertices, facing ? &*facing : nullptr);
+            if (anatomy.crawls.empty()) { body.reset(); return false; }
+            if (!anatomy.crawls.front()) break;
+            body->turn_round();
+        }
+        rig.skeleton = body->skeleton;
+        return true;
+    }
     void make(const Weights & file, const Mesh & model, const PipelineOptions & o) {
+        if (o.limbless && as_tube(model, o)) { tries = 1; return; }
         for (; tries < o.RIG_TRIES; tries++) {
             Rig r = make_rig(file, model, o.rig_seed + 7919 * tries);
             Anatomy a = study(r.skeleton, o.parts, model.vertices, facing ? &*facing : nullptr);
             if (!tries || a.found + a.score > anatomy.found + anatomy.score) { rig = std::move(r); anatomy = std::move(a); }
             if (anatomy.good) { tries++; break; }
         }
+        if (!anatomy.crawls.empty()) { const Anatomy before = anatomy; if (!as_tube(model, o)) anatomy = before; }
     }
     std::vector<Skin> skins(const std::vector<const Mesh *> & models) const {
+        if (body) return body->skins(models);
         std::vector<std::string> labels = anatomy.labels;
         for (size_t j = 0; j < labels.size(); j++) if (anatomy.sheet[j] && labels[j] != "Bone") labels[j] = "Wing"; // its surface is no loose part, however far
         return make_skins(rig, labels, models);
     }
 };
-std::vector<Animation> clips(const Models & models, const Skeleton & skeleton, const Anatomy & a, const std::vector<std::array<float, 3>> & surface, const PipelineOptions & o) {
+std::vector<Animation> clips(const Models & models, const Skeleton & skeleton, const Anatomy & a, const std::vector<std::array<float, 3>> & surface, const PipelineOptions & o, const float * facing) {
+    if (!a.crawls.empty()) {
+        const std::optional<Turn> lay = lay_flat(surface);
+        float floor = 1e30f;
+        for (const auto & p : surface) floor = std::min(floor, p[2]);
+        if (!lay) return crawl(skeleton, a.crawls, a.heading, surface, o.animations, { { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } } }, floor);
+        std::vector<std::array<float, 3>> flat;
+        for (const auto & p : surface) flat.push_back(*lay * p);
+        const Skeleton lying = turned(skeleton, *lay);
+        const Anatomy b = study(lying, o.parts, flat, facing); // which end is the head shows better now
+        return crawl(lying, b.crawls.empty() ? a.crawls : b.crawls, b.crawls.empty() ? a.heading : b.heading, flat, o.animations, *lay, floor);
+    }
     std::vector<Animation> r = animate(*models.motion, skeleton, a.labels, a.heading, o.animations, o.motion);
     const std::vector<HandTurn> hands = hand_turns(skeleton, a.labels, a.heading, surface);
     for (Animation & m : r) turn_hands(m, hands);
@@ -71,14 +99,14 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
     const Weights & file = *models.shape;
     check_moves(models, o, false);
     const bool matted = o.cut_again || is_opaque(source);
-    if (matted && !models.matte) throw std::runtime_error("the background is still there and no matting model is loaded");
+    if (matted && !models.matte && !o.drawing) throw std::runtime_error("the background is still there and no matting model is loaded");
     const auto t0 = Clock::now();
     Stages stage { meter };
     // While one network computes, the next one's weights are uploaded, where that does not raise the peak.
     keep_gpu_pool();
     std::future<std::vector<float>> noise = std::async(std::launch::async, make_noise, o.seed);
     Image cut;
-    if (matted) stage("matte", [&] { cut = source; cut_out(*models.matte, cut); });
+    if (matted) stage("matte", [&] { cut = source; if (o.drawing) cut_drawing(cut); else cut_out(*models.matte, cut); });
     const Image & image = matted ? cut : source;
     Loaded enc = load_encoder(file), occupancy, mesh_weights, splat_weights;
     std::vector<float> x;
@@ -138,10 +166,19 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
             return made.skins(all);
         });
     }
+    // The shape and its textures stay as the picture shows them; what is packed at the end may be turned
+    Skeleton skeleton = made.rig.skeleton;
+    Anatomy anatomy = made.anatomy; // the skinning beside this still reads the other
+    std::vector<std::array<float, 3>> seen = simple.get()[0].vertices;
+    const std::optional<Turn> lay = o.limbless || !anatomy.crawls.empty() ? lay_flat(seen) : std::nullopt;
+    if (lay) {
+        for (auto & p : seen) p = *lay * p;
+        if (o.rig) { skeleton = turned(skeleton, *lay); anatomy = study(skeleton, o.parts, seen, facing ? &*facing : nullptr); }
+    }
     std::vector<Animation> moves;
     std::string not_animated;
     if (!o.animations.empty()) stage("motion", [&] {
-        try { moves = clips(models, made.rig.skeleton, made.anatomy, simple.get()[0].vertices, o); }
+        try { moves = clips(models, skeleton, anatomy, seen, o, facing ? &*facing : nullptr); }
         catch (const CannotAnimate & e) { not_animated = e.what(); } // the model is still worth having
     });
     std::vector<LowPoly> low;
@@ -155,11 +192,16 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
         std::vector<Skin> skins;
         if (o.rig) skins = skinning.get();
         for (size_t i = 0; i < low.size(); i++) {
+            if (lay) {
+                for (auto & p : low[i].position) p = *lay * p;
+                for (auto & v : low[i].normal) v = *lay * v;
+                for (auto & t : low[i].tangent) { const std::array<float, 3> v = *lay * std::array<float, 3> { t[0], t[1], t[2] }; t = { v[0], v[1], v[2], t[3] }; }
+            }
             r.push_back(model_gltf(low[i], textures[i]));
             if (!o.rig) continue;
             Skin s; // the unwrap has split vertices along its seams
             for (int32_t v : low[i].of) { s.joints.push_back(skins[i].joints[v]); s.weights.push_back(skins[i].weights[v]); }
-            add_skeleton(r[i], Front::X, made.rig.skeleton, made.anatomy.names, s);
+            add_skeleton(r[i], Front::X, skeleton, anatomy.names, s);
             if (!moves.empty()) add_animations(r[i], Front::X, moves);
         }
     });
@@ -176,7 +218,7 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
             "  photo: silhouettes overlap %.3f at distance %.2f scale %.3f, covers %.0f%% of the surface; splat colour error %.1f -> %.1f of 255\n",
             l.position.size(), l.charts, l.atlas_used * 100, tex.overlap, tex.distance, tex.scale, tex.photo_share * 100, tex.color_error_before, tex.color_error);
         if (!not_animated.empty()) n = (int) strlen(b), snprintf(b + n, sizeof b - n, "  no animations: %s\n", not_animated.c_str());
-        *report = { b, seconds, stage.peak, std::move(faces), made.rig.skeleton, made.anatomy, o.rig ? made.anatomy.heading : facing.value_or(0), made.tries, matted, std::move(cut), not_animated };
+        *report = { b, seconds, stage.peak, std::move(faces), skeleton, anatomy, o.rig ? anatomy.heading : facing.value_or(0), made.tries, matted, std::move(cut), not_animated };
     }
     return r;
 }
@@ -190,6 +232,7 @@ void move_model(const Models & models, VramMeter & meter, Gltf & model, Front fr
     keep_gpu_pool();
     Mesh all, seen;
     Rigged made;
+    if (o.limbless) made.facing = o.facing;
     std::future<std::vector<Skin>> skinning;
     Skeleton skeleton;
     if (o.rig) {
@@ -202,10 +245,10 @@ void move_model(const Models & models, VramMeter & meter, Gltf & model, Front fr
         skinning = std::async(std::launch::async, [&] { return made.skins({ &all }); });
     } else {
         skeleton = read_skeleton(model, front);
-        made.anatomy = study(skeleton, o.parts, surface(model, front).vertices);
+        made.anatomy = study(skeleton, o.parts, surface(model, front).vertices, made.facing ? &*made.facing : nullptr);
     }
     std::vector<Animation> moves;
-    if (!o.animations.empty()) stage("motion", [&] { moves = clips(models, skeleton, made.anatomy, surface(model, front).vertices, o); });
+    if (!o.animations.empty()) stage("motion", [&] { moves = clips(models, skeleton, made.anatomy, surface(model, front).vertices, o, made.facing ? &*made.facing : nullptr); });
     stage("pack", [&] {
         if (o.rig) add_skeleton(model, front, skeleton, made.anatomy.names, skinning.get()[0]);
         if (!moves.empty()) add_animations(model, front, moves);
