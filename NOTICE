@@ -6,6 +6,8 @@ thirdparty/flash_attention: https://github.com/Dao-AILab/flash-attention, BSD 3-
 thirdparty/meshoptimizer: https://github.com/zeux/meshoptimizer, MIT. thirdparty/xatlas.*: https://github.com/jpcy/xatlas, MIT.
 thirdparty/httplib.h: https://github.com/yhirose/cpp-httplib, MIT. thirdparty/json.hpp: https://github.com/nlohmann/json, MIT.
 
+libjpeg-turbo (linked statically): https://libjpeg-turbo.org, IJG and BSD 3-Clause. This software is based in part on the work of the Independent JPEG Group.
+
 thirdparty/stb_image.h: Sean Barrett, public domain or MIT.
 
 The model code was ported from OzzyGT/flito_custom_blocks (Apache License 2.0, The HuggingFace Team), a

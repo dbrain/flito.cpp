@@ -47,12 +47,13 @@ int main(int argc, char ** argv) try {
             const size_t row = ggml_row_size(GGML_TYPE_Q4_K, cols);
             small.resize(row * rows);
             ggml_quantize_init(GGML_TYPE_Q4_K);
+            const std::vector<float> even((size_t) cols, 1.0f); // as stable-diffusion.cpp does; without any, ggml rounds differently
 #pragma omp parallel for schedule(dynamic, 16)
             for (int64_t r = 0; r < rows; r++) {
                 float * v = values.data() + r * cols;
                 if (t->type == GGML_TYPE_F16) ggml_fp16_to_fp32_row((const ggml_fp16_t *) data.data() + r * cols, v, cols);
                 else ggml_bf16_to_fp32_row((const ggml_bf16_t *) data.data() + r * cols, v, cols);
-                ggml_quantize_chunk(GGML_TYPE_Q4_K, v, small.data() + r * row, 0, 1, cols, nullptr);
+                ggml_quantize_chunk(GGML_TYPE_Q4_K, v, small.data() + r * row, 0, 1, cols, even.data());
             }
             data.swap(small);
         }

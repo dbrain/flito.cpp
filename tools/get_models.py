@@ -35,7 +35,7 @@ MODELS = {
             ("mesh_decoder/diffusion_pytorch_model.safetensors", "acf4f3a5e10ac4459c6d90d3b1ac79e2881948f066c7f234f9488f558b1b4f17")))]),
     "matte": ("ben3-f16.gguf", 0.4, "BEN3: MIT, on Meta's DINOv3 (its own licence)", [
         (("PramaLLC/BEN3", "65375e59851e9ce58ca5033bfa44f4ff75aa00d5"), "ben3.safetensors", "07f3d2081eed076edc66ee9fd70531f507f6b9ee6d56e9ebc0627889b6d5dc9e", "ben3.safetensors")]),
-    "rig": ("rig-f16.gguf", 0.8, "Adobe RigAnything: research only, non-commercial", [
+    "rig": ("rig-f16.gguf", 2.4, "Adobe RigAnything: research only, non-commercial", [
         (("Isabellaliu/RigAnything", "30df7c0c390db1d5453c5af12da8d227c5025db6"), "riganything_ckpt.pt", "84c00971ed5c07f2906495bb4a23891058e7e1ee2afe687ada2011cd082a187a", "rig.pt")]),
     "motion": ("motion-f16.gguf", 2.2, "UniMate: CC BY-NC 4.0, non-commercial; flan-t5-base: Apache 2.0", [
         (UNIMATE, "unimate_uniml3d_f60_v3/config.json", "1ffbd379d3667de7d701ed6f3418f1c9d1a66f35d2653776255008c07c051aaa", "unimate/config.json"),
@@ -89,7 +89,7 @@ def fetch(source, path, sha, to):
     if os.path.exists(to): # only ever put there after its check
         return
     os.makedirs(os.path.dirname(to), exist_ok=True)
-    part, tries = to + ".part", 0
+    part, tries, back = to + ".part", 0, "\r" if sys.stdout.isatty() else ""
     while True:
         have = os.path.getsize(part) if os.path.exists(part) else 0
         request = urllib.request.Request(f"https://huggingface.co/{source[0]}/resolve/{source[1]}/{path}", headers={"User-Agent": "get-models", **({"Range": f"bytes={have}-"} if have else {})})
@@ -100,9 +100,9 @@ def fetch(source, path, sha, to):
                 while block := r.read(1 << 20):
                     f.write(block)
                     done += len(block)
-                    if time.time() - shown > (1 if sys.stdout.isatty() else 30) or done == total:
+                    if total > 1e6 and (time.time() - shown > (1 if sys.stdout.isatty() else 30) or done == total):
                         shown = time.time()
-                        print(f"\r  {source[0]}/{path}  {done / 1e6:.0f} of {total / 1e6:.0f} MB ", end="" if sys.stdout.isatty() else "\n", flush=True)
+                        print(f"{back}  {source[0]}/{path}  {done / 1e6:.0f} of {total / 1e6:.0f} MB ", end="" if sys.stdout.isatty() else "\n", flush=True)
             if done >= total:
                 break
         except urllib.error.HTTPError as e:
@@ -116,7 +116,7 @@ def fetch(source, path, sha, to):
         if tries == 6:
             raise SystemExit(f"\ngave up on {source[0]}/{path}; run this again to go on from here")
         time.sleep(2 ** tries)
-    if sys.stdout.isatty():
+    if back:
         print()
     if digest(part) != sha:
         os.remove(part)

@@ -1,66 +1,115 @@
 # flito.cpp
 
-One image -> textured, rigged, animated GLB. Native C++/CUDA on ggml, tuned for the RTX 3060. No Python at runtime.
-Plan and background: `/home/dbrain/handoffs/docker/flito/HANDOFF-flito-cpp-port.md`.
+Type "a grumpy dwarf blacksmith", or drop in a photo or a drawing, and get a textured, rigged, animated 3D character (.glb) a few
+seconds later. Native C++/CUDA, one process, under 0.8 GiB of VRAM, no Python at run time.
 
-The server has a web page at `/` (`ui/`): describe something or drop a photo, get a moving character, type motions, export.
+| | RTX 3060 | RTX 5060 Ti |
+|---|---|---|
+| Text to picture, 768 x 768 | 3.6 s | 1.4 s |
+| Photo to textured, rigged model with one animation | 5.2 s | 3.4 s |
+| Text to textured, rigged model with two animations, prompt seen before | 7.7 s | 4.6 s |
+| Highest VRAM use | 0.65 GiB | 0.73 GiB |
 
-1. Matting, only if the image has no transparency or it is asked for: BEN3 (0.4 s, 0.40 GiB) or RMBG-2.0 (0.45 s, 0.43 GiB).
-2. Shape and colour (Apple's FLiTo): solid mesh -> 21k faces, unwrapped, 2048 px colour and normal maps: 4.4-4.6 s, 0.53 GiB.
-3. Optional skeleton and skinning weights (RigAnything): 0.35-0.65 s, 0.59-0.62 GiB, the peak of the whole run.
-4. Optional animations from text prompts (UniMate), two seconds each: 0.3 s per clip, 0.33 GiB. Skeletons of 5 to 64 joints.
+Weights already in RAM, nothing else on the card.
 
-Any step also runs alone: `/v1/matte`, `/v1/generate` with `"texture": false` for just the shape, `/v1/rig` and `/v1/animate` for any .glb,
-also one that was not made here (`--glb` on the command line). Only the networks a job uses are loaded.
+## Needs
 
-Photo to model with four animations: 6-8 s on the 3060, depending on what else the machine does. Up to about 11.6 s seen
-while an LLM was generating on the same card.
+- An NVIDIA RTX 30, 40 or 50 with 1 GiB free. Measured on the two above; RTX 40 should work and is untested. RTX 20 and older don't.
+- Linux with Docker (with Compose) and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html),
+  and a driver for which `nvidia-smi` says CUDA 13.3 or later.
+- A CPU with AVX2, and about 11 GB of free RAM with everything loaded; 4 GB without the drawing model.
+- Disk: 11 GB for the models, about 40 GB free while they are converted.
 
-    git submodule update --init && git -C thirdparty/flash_attention submodule update --init csrc/cutlass
+## Start
+
+    git clone --recurse-submodules https://github.com/dbrain/flito.cpp && cd flito.cpp
+    docker compose build flito                  # a few minutes
+    docker compose run --rm get-models          # once: downloads 27 GB, converts, tidies up
+    docker compose up -d
+
+Then open http://localhost:8098. The first job reads the weights from disk and takes 10 to 20 seconds longer.
+With several cards: `FLITO_GPU=1 docker compose up -d`, by number or UUID from `nvidia-smi -L`. `FLITO_PORT` changes the port.
+
+There is **no login**: anyone who can reach the port can use it. Don't put it on the internet as it is.
+
+`get-models` can be stopped and run again; it goes on where it was. `--only shape,matte` fetches a part: `shape` is required, `matte` removes
+backgrounds, `rig` makes skeletons, `motion` animates them, `draw` turns text into pictures. `--rmbg` adds a second background remover.
+
+## Licences
+
+The code's sources are in `NOTICE`. **The weights have their own licences, and with the default set the whole is for non-commercial use:**
+
+| Model | For | Weights |
+|---|---|---|
+| [FLiTo](https://huggingface.co/apple/FLiTo) (Apple) | shape and colour | research only, non-commercial |
+| [RigAnything](https://huggingface.co/Isabellaliu/RigAnything) (Adobe) | skeleton | research only, non-commercial |
+| [UniMate](https://huggingface.co/Linzhan/UniMate) | animation | CC BY-NC 4.0 |
+| [BEN3](https://huggingface.co/PramaLLC/BEN3) | background removal | MIT, on Meta's DINOv3 (its own licence) |
+| [RMBG-2.0](https://huggingface.co/briaai/RMBG-2.0) (BRIA), optional | background removal | non-commercial |
+| [MOSS-Image](https://huggingface.co/unsloth/MOSS-Image-SFT-GGUF) with a [2-step LoRA](https://huggingface.co/lvladikov/MOSS-SFT-Distill-2step-LoRA), Qwen3.5-9B | drawing | Apache 2.0 |
+
+None were trained or changed here: they are merged, quantized and stored in another order. `tools/get_models.py` lists every file, pinned and with its checksum.
+
+## Use
+
+The page does everything the API does: describe or upload, pick what kind of thing it is, type motions, export. Describe materials and
+parts; short prompts give the model much freedom. The kind matters: "Person" gets a pose that rigs well, "Vehicle or ship" a side view.
+
+    curl -H 'content-type: application/json' -o dwarf.glb localhost:8098/v1/generate \
+         -d '{"prompt": "a grumpy dwarf blacksmith", "pose": "person", "animations": {"Walk": "a person walks forward"}}'
+    curl -F image=@photo.png -o thing.glb localhost:8098/v1/generate
+    curl -F image=@photo.png -o cut.png localhost:8098/v1/matte
+
+Every step also runs alone: `/v1/draw`, `/v1/matte`, `/v1/generate` with `"texture": false` for just the shape, and `/v1/rig` and `/v1/animate` for
+any .glb, also one that was not made here. The API is described at the top of `src/server.cpp`. Characters get empty nodes `Grip Right` and
+`Grip Left`, things made with `"held": true` get `Grip`: laying one over the other puts the thing into the hand (`src/grip.hpp`).
+
+What it does well and not so well:
+
+- Animations are good for people and four-legged animals. Birds and fish hardly move. Snakes and worms get computed clips.
+- The network never sees the back of a thing or of a hand, and makes it up: now and then with too many fingers. Try another seed.
+- Wheels and rotors are part of the body and don't turn.
+
+Server options (`command:` in `compose.yaml`): `--models DIR` takes what `get-models` made, or name files one by one with `--model`, `--matte`,
+`--rig`, `--motion` and `--draw`. The GPU is given back after `--gpu-idle` seconds (30) and the RAM after `--ram-idle` (900); 0 means never.
+`--preload` loads everything at start, `--min-free` is how many GiB of VRAM must be free to begin (1.0). For a scheduler that shares the card:
+`/v1/gpu/status` and `/unload`.
+
+The `cache` volume keeps the kernels that CUDA's libraries compile for an RTX 50 on first use. Without it, that costs about 14 seconds per new container.
+
+## Development
+
     ./dev.sh image && ./dev.sh build
-    W=/home/dbrain/handoffs/docker/flito
-    python3 tools/convert_gguf.py $W/weights models/flito-4step-f16.gguf --overlay $W/weights4
-    ./dev.sh run build/flito --model models/flito-4step-f16.gguf --image /handoff/inputs/miku.png --out out/miku.glb
-
     ./dev.sh run build/flito --model models/flito-4step-f16.gguf --matte models/ben3-f16.gguf --rig models/rig-f16.gguf \
-        --motion models/motion-f16.gguf --animate "walk=An object walks forward." --image photo.png --out out/walking.glb
+        --motion models/motion-f16.gguf --animate "walk=a person walks forward" --image photo.png --out out/walking.glb
+    ./dev.sh run build/flito-draw --draw models/moss-2step-q4.gguf --prompt "a grumpy dwarf blacksmith" --out out/dwarf.png
 
-Text works in place of a photo: `--draw models/moss-2step-q4.gguf --prompt "a grumpy dwarf blacksmith" --pose person`, or `"prompt"` and
-`"pose"` in a request; `/v1/draw` only draws. This is MOSS-Image with a 2-step LoRA: 3.9 s for 768 x 768, 2.7 s when only the seed changes,
-at 0.64 GiB (512 x 512: 3.5 s, 0.52 GiB; 1024 x 1024: 5.5 s, 0.92 GiB). Nearly all of that is weights crossing PCIe (3 GB for the text encoder, 2 x 2.7 GB for the transformer), so `flito-draw --blocks 42`,
-which keeps the transformer on the GPU, saves 0.5 s for 2.3 GiB more. To make the file: `tools/merge_moss_lora.py`, then stable-diffusion.cpp's
-`sd-cli -M convert --type q4_K`, then `tools/convert_moss.py` with Qwen3.5-9B-Q3_K_M. At Q3 the transformer's pictures get visibly rougher;
-a 2-bit text encoder drew a robot nurse as a human one. Sources on Hugging Face: `unsloth/MOSS-Image-SFT-GGUF` (BF16), `lvladikov/MOSS-SFT-Distill-2step-LoRA`,
-`unsloth/Qwen3.5-9B-GGUF` (Q3_K_M) and `unsloth/MOSS-Image-SFT-FP8` (VAE and tokenizer). `tools/image_test` compares picture models by what the pipeline makes of them.
+`FLITO_GPU` picks the card here too. In `build/flito`, `--draw`, `--prompt` and `--pose` take the place of `--image`; `--hollow` skips the filling, `--full-mesh X.glb` also saves
+the mesh before simplifying, `--faces` and `--atlas` set the budget. The 1-step FLiTo works too: `tools/convert_gguf.py` without `--ckpt`, and `--steps 1`.
 
-The other models are converted with `tools/convert_matte.py` (from vision.cpp's ben3-F16.gguf or RMBG-2.0-F16.gguf), `tools/convert_rig.py`
-(RigAnything's safetensors) and `tools/convert_motion.py` (UniMate's checkpoint and flan-t5-base; needs torch). Each says how.
-
-The 1-step model works the same way: convert without `--overlay` and pass `--steps 1`. `--hollow` skips the filling,
-`--full-mesh X.glb` also saves the mesh before simplifying, `--faces` and `--atlas` set the budget.
-
-Server (`docker build -t flito:latest -f docker/Dockerfile .`, or `build/flito-server`): the API is described at the top of
-`src/server.cpp`. It is the SPAR3D service's plus `animations`, `held` for weapons, and `hold_poses`. Characters get empty nodes `Grip Right` and `Grip Left`, held things get `Grip`: laying one over the other puts the thing into the hand (`src/grip.hpp`). Pass `--matte` (once per network; the first is the default), `--rig` and `--motion` for what they do.
-`/v1/matte` returns just the cut-out image and has knobs for the mask. Its networks always see 1024 x 1024, so VRAM doesn't depend on
-the image's size; RAM grows to about 2.5 GiB and time to 6 s at 100 megapixels, and more than 128 are refused.
-The GPU is given back after `--gpu-idle` seconds (30 by default), or when a scheduler asks: `/v1/gpu/status` and `/unload`.
-
-Checks against the PyTorch goldens (4-step in `/handoff/goldens4`, 1-step in `/handoff/goldens`):
+Checks against PyTorch's results, which are not in the repository (`FLITO_HANDOFF=folder` shows a folder as `/handoff`):
 
 - `flito-check`: every stage on its golden input, then the whole chain. `--ggml` runs the older, slow ggml versions of the
   networks instead; `--exact` with an f32 GGUF does the same in full float32, as the reference.
-- `flito-matte-check`, `flito-rig-check`, `flito-motion-check`: those networks against float32 Python (goldens in `out/gold_*`, not in the repository).
-- `flito-mesh`: the mesh decoder and FlexiCubes in more detail.
-- `npy-compare A.npy B.npy`: any two float arrays.
-- `FLITO_PROFILE=1` prints time per kind of work. `FLITO_SLOTS=N` changes how many transformer blocks stay in VRAM.
+- `flito-matte-check`, `flito-rig-check`, `flito-motion-check`: those networks against float32 Python.
+- `flito-mesh`: the mesh decoder and FlexiCubes in more detail. `npy-compare A.npy B.npy`: any two float arrays.
+- `tools/image_test` compares picture models by what the pipeline makes of them.
+- `FLITO_PROFILE=1` prints time per kind of work. `FLITO_SLOTS=N` changes how many transformer blocks stay in VRAM; more is hardly faster.
 
 Notes:
 
+- The drawing model is streamed from RAM: 3 GB for the text encoder, 2 x 2.7 GB for the transformer. At Q3 its pictures get visibly
+  rougher; a 2-bit text encoder drew a robot nurse as a human one. 512 x 512 needs less, 1024 x 1024 about 0.92 GiB.
+- Matting networks always see 1024 x 1024, so VRAM doesn't depend on the image's size. RAM grows to about 2.5 GiB at 100 megapixels; more than 128 are refused.
 - ggml is upstream v1.3.0, unpatched. Its CUDA flash attention has no 32-wide heads; they are zero-padded to 40.
-- `networks.cu` runs the networks: f16 matmuls through cuBLAS, FlashAttention 2 kernels (`thirdparty/flash_attention`, with
+- `networks.cu` runs the networks: f16 matmuls through cuBLAS or `half_gemm.cu`, FlashAttention 2 kernels (`thirdparty/flash_attention`, with
   `src/shim` in place of PyTorch's headers), float32 residuals, and weights streamed block by block from pinned RAM.
 - The converter stores the transformer's matrices and the occupancy decoder's convolutions in the order the CUDA code reads
   fastest (GGUF key `flito.arranged`). Files without that key still work: `Weights::arrange` does it on loading, in about 0.4 s.
+- RTX 40 and 50 have tensor cores that are twice as fast if they also add up in half precision, which costs accuracy over long sums.
+  `half_gemm.cu` and `HalfSums` in `attention.cuh` add 64 products in half and the rest in float: faster, and the results are as close to
+  PyTorch's. The 4-bit drawing model adds up all in half. What leaves half's range (the caption encoder, un-normalized attention) does not.
+  `FLITO_HALF_SUMS=0` turns this off, `1` forces it. The GPU decides at start (`gpu_likes_half_sums`); an RTX 30 takes the old path.
 - GPU arrays come from CUDA's memory pool, which `pipeline.cpp` empties after every stage so that the peak stays low.
 - `attention_64.cu` uses another block size than FlashAttention would: 8% faster on the 3060. The transformer is three
   quarters of the run and the card is at its power limit there.
@@ -86,4 +135,4 @@ Notes:
   they hang from. `FLITO_KEEP_WEIGHTS=1` turns that off.
 - `png.cpp` compresses on all cores; `matte.cpp` cleans the edges in tiles, only where the mask is soft.
 - Custom CUDA lives in `src/*.cu`. `fill.cu` explains how hollow models are made solid.
-- Builds and runs happen in `flito-dev:builder`; the host has no cuBLAS.
+- `jpeg.cpp` compresses the textures on the CPU, in stripes: nvJPEG 13.3 fails on RTX 50.

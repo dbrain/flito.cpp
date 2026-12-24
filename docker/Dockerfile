@@ -6,7 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 ENV CC=gcc-14 CXX=g++-14 CUDAHOSTCXX=g++-14
 WORKDIR /src
 COPY . .
-RUN cmake -S . -B /build -G Ninja && ninja -C /build flito-server flito-cli flito-quantize
+# GGML_NATIVE=OFF: the image also runs on other CPUs than the one it was built on (AVX2 is needed)
+RUN cmake -S . -B /build -G Ninja -DFLITO_GGML_CUDA=OFF -DGGML_NATIVE=OFF && ninja -C /build flito-server flito-cli flito-quantize
 
 FROM nvidia/cuda:13.3.0-runtime-ubuntu24.04
 RUN apt-get update && apt-get install -y --no-install-recommends curl libgomp1 libstdc++6 python3 python3-numpy && rm -rf /var/lib/apt/lists/*
