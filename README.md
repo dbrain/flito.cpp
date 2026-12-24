@@ -1,5 +1,7 @@
 # flito.cpp
 
+**Warning**: This line is the only part I wrote or reviewed short of yelling at Claude when I remembered it existed to either make it faster, use less VRAM or make the models prettier/move better. I did say please and thank you though.
+
 Type "a grumpy dwarf blacksmith", or drop in a photo or a drawing, and get a textured, rigged, animated 3D character (.glb) a few
 seconds later. Native C++/CUDA, one process, under 0.8 GiB of VRAM, no Python at run time.
 
