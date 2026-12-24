@@ -78,6 +78,7 @@ struct Painter {
         net.profile.mark("turn", net.stream);
         AttentionArgs a { net.q.p, net.k.p, net.v.p, net.q.p, HEADS, n, n };
         a.lse = net.lse;
+        a.normed = true;
         attention_128(a, net.stream);
         net.profile.mark("attention", net.stream);
     }

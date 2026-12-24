@@ -61,12 +61,43 @@ template <class B> __global__ void expand_kernel(const B * x, int per_block, hal
     const size_t e = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (e < n) out[e] = __float2half(value(x[e / per_block], (int) (e % per_block)));
 }
+// The types our models use, a word of a block at a time instead of a value
+__global__ void expand_q4k_kernel(const Q4K * x, half * out, int count) { // a thread: 8 values, of two groups
+    const int e = blockIdx.x * blockDim.x + threadIdx.x, t = e % 32, group = t / 8 * 2, at = t / 8 * 64 + t % 8 * 4;
+    if (e / 32 >= count) return;
+    const Q4K & b = x[e / 32];
+    const uint32_t word = ((const uint32_t *) b.q)[t];
+    out += (size_t) (e / 32) * 256 + at;
+    for (int k = 0; k < 2; k++) {
+        int scale, least;
+        scale_and_min(b.scales, group + k, scale, least);
+        const float d = __half2float(b.d) * scale, low = __half2float(b.dmin) * least;
+        for (int i = 0; i < 4; i++) out[k * 32 + i] = __float2half(d * (word >> (8 * i + 4 * k) & 15) - low);
+    }
+}
+__global__ void expand_q3k_kernel(const Q3K * x, half * out, int count) { // a thread: 16 values, 4 each of 4 groups
+    const int e = blockIdx.x * blockDim.x + threadIdx.x, t = e % 16;
+    if (e / 16 >= count) return;
+    const Q3K & b = x[e / 16];
+    const int byte = t % 8 * 4;
+    uint32_t word = 0, high = 0; // blocks of 110 bytes: not aligned to words
+    for (int i = 0; i < 2; i++) {
+        word |= (uint32_t) ((const uint16_t *) b.q)[t * 2 + i] << 16 * i;
+        high |= (uint32_t) ((const uint16_t *) b.high)[t % 8 * 2 + i] << 16 * i;
+    }
+    out += (size_t) (e / 16) * 256 + t / 8 * 128 + byte;
+    for (int k = 0; k < 4; k++) {
+        const int group = t / 8 * 8 + k * 2 + byte / 16, low = group < 8 ? b.scales[group] & 15 : b.scales[group - 8] >> 4;
+        const float d = __half2float(b.d) * ((low | (b.scales[8 + group % 4] >> group / 4 * 2 & 3) << 4) - 32);
+        for (int i = 0; i < 4; i++) out[k * 32 + i] = __float2half(d * ((int) (word >> (8 * i + 2 * k) & 3) - (high >> (8 * i + t / 8 * 4 + k) & 1 ? 0 : 4)));
+    }
+}
 void expand(ggml_type type, const void * x, half * out, size_t n, cudaStream_t s) {
     const unsigned grid = (unsigned) ((n + 255) / 256);
     switch (type) {
         case GGML_TYPE_Q8_0:   expand_kernel<<<grid, 256, 0, s>>>((const Q8_0 *) x, 32, out, n); break;
-        case GGML_TYPE_Q3_K:   expand_kernel<<<grid, 256, 0, s>>>((const Q3K *) x, 256, out, n); break;
-        case GGML_TYPE_Q4_K:   expand_kernel<<<grid, 256, 0, s>>>((const Q4K *) x, 256, out, n); break;
+        case GGML_TYPE_Q3_K:   expand_q3k_kernel<<<(unsigned) (n / 256 + 15) / 16, 256, 0, s>>>((const Q3K *) x, out, (int) (n / 256)); break;
+        case GGML_TYPE_Q4_K:   expand_q4k_kernel<<<(unsigned) (n / 256 + 7) / 8, 256, 0, s>>>((const Q4K *) x, out, (int) (n / 256)); break;
         case GGML_TYPE_Q5_K:   expand_kernel<<<grid, 256, 0, s>>>((const Q5K *) x, 256, out, n); break;
         case GGML_TYPE_Q6_K:   expand_kernel<<<grid, 256, 0, s>>>((const Q6K *) x, 256, out, n); break;
         case GGML_TYPE_IQ4_XS: expand_kernel<<<grid, 256, 0, s>>>((const IQ4XS *) x, 256, out, n); break;

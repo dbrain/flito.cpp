@@ -11,6 +11,7 @@ struct AttentionArgs {
     int windows = 1, longest = 0;
     float * lse;        // scratch, [heads * nq]
     float scale = 0;    // of q * k; 0: 1 / sqrt(head_dim)
+    bool normed = false; // q and k are normalized, so that q * k before scaling fits half precision
 };
 void attention_32(const AttentionArgs & a, cudaStream_t stream);
 void attention_64(const AttentionArgs & a, cudaStream_t stream);

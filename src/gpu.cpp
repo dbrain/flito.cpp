@@ -8,7 +8,20 @@ static void nvml_check(nvmlReturn_t r, const char * what) {
     if (r != NVML_SUCCESS) throw std::runtime_error(std::string(what) + ": " + nvmlErrorString(r));
 }
 
+bool gpu_likes_half_sums() {
+    static const bool yes = [] {
+        if (const char * e = getenv("FLITO_HALF_SUMS")) return atoi(e) != 0;
+        int device = 0, major = 0, minor = 0;
+        CUDA_CHECK(cudaGetDevice(&device));
+        CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
+        CUDA_CHECK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device));
+        return major * 10 + minor >= 89;
+    }();
+    return yes;
+}
+
 VramMeter::VramMeter() {
+    setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID", 0); // number cards as NVML does; read by the first CUDA call
     nvml_check(nvmlInit_v2(), "nvmlInit");
     const char * v = getenv("CUDA_VISIBLE_DEVICES");
     std::string id = v ? std::string(v).substr(0, std::string(v).find(',')) : "0";

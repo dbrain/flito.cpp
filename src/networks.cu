@@ -222,6 +222,7 @@ std::vector<float> fast_generate(const Weights & file, DeviceArray<float> image_
             net.profile.mark("norm", net.stream);
             AttentionArgs args { q, k, v, q, net.heads, n, n };
             args.lse = net.lse;
+            args.normed = true;
             attention(dim / net.heads, args, net.stream);
             net.profile.mark("attention", net.stream);
             const float * bias = net.output_bias(a + "to_v", a + "to_out.0");

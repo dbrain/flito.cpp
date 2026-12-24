@@ -7,13 +7,14 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_STANDARD 17)
-# sm_86 = RTX 3060, the only card this is tuned and checked on.
-set(CMAKE_CUDA_ARCHITECTURES 86 CACHE STRING "CUDA architectures")
+# sm_86 also runs on sm_89: RTX 30 and 40. sm_120: RTX 50. Measured on an RTX 3060 and an RTX 5060 Ti.
+set(CMAKE_CUDA_ARCHITECTURES "86;120" CACHE STRING "CUDA architectures")
 enable_language(CUDA)
 find_package(CUDAToolkit REQUIRED)
 find_package(OpenMP REQUIRED COMPONENTS CXX)
 set(ZLIB_USE_STATIC_LIBS ON)
 find_package(ZLIB REQUIRED)
+find_library(JPEG_LIBRARY NAMES libjpeg.a jpeg REQUIRED)
 
 set(GGML_CUDA ON CACHE BOOL "" FORCE)
 set(GGML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -27,17 +28,17 @@ add_library(flito STATIC
     src/occupancy.cu src/splats.cu src/mesh_upsample.cu src/fill.cu src/flexicubes.cu
     src/pipeline.cpp src/lowpoly.cpp src/texture.cu src/gltf.cpp src/game_asset.cpp src/jpeg.cpp
     thirdparty/xatlas.cpp thirdparty/meshoptimizer/src/simplifier.cpp thirdparty/meshoptimizer/src/allocator.cpp
-    src/gpu_weights.cpp src/networks.cu src/rmbg.cu src/ben3.cu src/matte.cpp src/rig.cu src/rig_mesh.cpp src/motion_net.cu src/motion.cpp src/hands.cpp src/clips.cpp src/grip.cpp src/crawl.cpp src/parts.cpp src/facing.cpp src/attention_32.cu src/attention_64.cu src/attention_128.cu
+    src/gpu_weights.cpp src/networks.cu src/rmbg.cu src/ben3.cu src/matte.cpp src/rig.cu src/rig_mesh.cpp src/motion_net.cu src/motion.cpp src/hands.cpp src/clips.cpp src/grip.cpp src/crawl.cpp src/parts.cpp src/facing.cpp src/attention_32.cu src/attention_64.cu src/attention_128.cu src/half_gemm.cu
     src/tokenizer.cpp src/draw.cpp src/text_net.cu src/draw_net.cu src/draw_decoder.cu)
 # FlashAttention's kernels, without PyTorch: src/shim stands in for the three headers they include from it.
 set(FA thirdparty/flash_attention/csrc)
-set_source_files_properties(src/attention_32.cu src/attention_64.cu src/attention_128.cu PROPERTIES
+set_source_files_properties(src/attention_32.cu src/attention_64.cu src/attention_128.cu src/half_gemm.cu PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/src/shim;${CMAKE_SOURCE_DIR}/${FA}/flash_attn/src;${CMAKE_SOURCE_DIR}/${FA}/flash_attn;${CMAKE_SOURCE_DIR}/${FA}/cutlass/include"
     COMPILE_OPTIONS "--expt-relaxed-constexpr;--expt-extended-lambda;-w")
 target_include_directories(flito PUBLIC src PRIVATE thirdparty/meshoptimizer/src)
 target_include_directories(flito SYSTEM PUBLIC thirdparty) # json.hpp, httplib.h, xatlas.h
 set_source_files_properties(thirdparty/xatlas.cpp PROPERTIES COMPILE_OPTIONS -w)
-target_link_libraries(flito PUBLIC ggml CUDA::cudart_static CUDA::cublas CUDA::cufft CUDA::nvml CUDA::nvjpeg OpenMP::OpenMP_CXX ZLIB::ZLIB)
+target_link_libraries(flito PUBLIC ggml CUDA::cudart_static CUDA::cublas CUDA::cufft CUDA::nvml OpenMP::OpenMP_CXX ZLIB::ZLIB ${JPEG_LIBRARY})
 target_compile_options(flito PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 
 add_executable(flito-cli src/main.cpp)
@@ -59,4 +60,6 @@ add_executable(flito-draw src/draw_main.cpp)
 target_link_libraries(flito-draw PRIVATE flito)
 add_executable(flito-parts src/parts_main.cpp)
 target_link_libraries(flito-parts PRIVATE flito)
+add_executable(flito-quantize src/quantize_main.cpp)
+target_link_libraries(flito-quantize PRIVATE ggml OpenMP::OpenMP_CXX)
 add_executable(npy-compare src/npy_compare.cpp)

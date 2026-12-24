@@ -1,16 +1,35 @@
 #!/usr/bin/env python3
-"""RMBG-2.0 or BEN3, as converted by vision.cpp -> GGUF for src/rmbg.cu or src/ben3.cu. Needs only numpy.
+"""RMBG-2.0, as converted by vision.cpp, or BEN3 -> GGUF for src/rmbg.cu or src/ben3.cu. Needs only numpy.
 
-  convert_matte.py RMBG-2.0-F16.gguf|ben3-F16.gguf OUT.gguf
+  convert_matte.py RMBG-2.0-F16.gguf|ben3.safetensors OUT.gguf
 
 RMBG's encoder blocks become pairs of steps, attention and MLP, so that streaming them needs less memory at a time. Convolutions
 are stored as [out][y][x][in]: one matrix row per output channel, over a window of pixels. Batch norms are folded in.
 """
-import sys
+import re, sys
 import numpy as np
-from gguf_file import F16, F32, kv, read_gguf, write_gguf
+from gguf_file import F16, F32, kv, read_gguf, read_safetensors, write_gguf
 
 DEPTHS = [2, 2, 18, 2]
+
+
+def fold(w):
+    """The names ben3() asks for. The head's batch norms become part of the convolutions before them."""
+    r = {}
+    for k, x in w.items():
+        if ".bn" in k:
+            continue
+        for a, b in (("encoder.embeddings.", "embeddings."), ("seg_head.", "head."), ("patch_embeddings.", "patch_embeddings.projection."), ("attention.o_proj", "attention.output.dense"),
+                     ("mlp.up_proj", "mlp.fc1"), ("mlp.down_proj", "mlp.fc2"), ("classifier_head.2", "classifier_head.fc1"), ("classifier_head.4", "classifier_head.fc2")):
+            k = k.replace(a, b)
+        r[re.sub(r"attention\.([qkv])_proj", lambda m: "attention." + {"q": "query", "k": "key", "v": "value"}[m[1]], k)] = x
+    for k in [k for k in w if k.endswith("running_var")]:
+        n = k[:-len("running_var")]
+        scale = w[n + "weight"] / np.sqrt(w[k] + 1e-5)
+        c = "head." + n[len("seg_head."):].replace("bn", "conv")
+        r[c + "weight"] = r[c + "weight"] * scale[:, None, None, None]
+        r[c + "bias"] = (r[c + "bias"] - w[n + "running_mean"]) * scale + w[n + "bias"]
+    return r
 
 
 def ben3(w, path):
@@ -145,8 +164,10 @@ def rmbg(w, path):
 
 def main():
     source, path = sys.argv[1:]
-    w = read_gguf(source)
-    (ben3 if "embeddings.cls_token" in w else rmbg)(w, path)
+    if source.endswith(".safetensors"):
+        ben3(fold(dict(read_safetensors(source))), path)
+    else:
+        rmbg(read_gguf(source), path)
 
 
 main()

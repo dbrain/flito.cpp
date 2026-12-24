@@ -607,7 +607,6 @@ __global__ void share_kernel(const int * face, const Half4 * color, int n, int *
 
 Textures bake_textures(const Mesh & full, const LowPoly & low, const SplatColors & splats, const Photo & photo,
                        const TextureOptions & options, TextureReport * report) {
-    JpegEncoder encoder;
     const int A = options.atlas;
     const size_t texels = (size_t) A * A;
     TextureReport rep;
@@ -764,7 +763,9 @@ Textures bake_textures(const Mesh & full, const LowPoly & low, const SplatColors
         DeviceArray<uint8_t> packed(texels * 3);
         auto encode = [&](const DeviceArray<uchar4> & x, int quality) {
             pack_kernel<<<blocks(texels), 256>>>(x, at, A, packed);
-            return encoder.encode(packed, A, A, quality);
+            std::vector<uint8_t> rgb(packed.n);
+            packed.download(rgb.data());
+            return encode_jpeg(rgb.data(), A, A, quality);
         };
         out.color = encode(done, 95);
         if (options.normals) out.normal = encode(bumps, 92);

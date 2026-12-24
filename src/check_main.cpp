@@ -42,7 +42,7 @@ int main(int argc, char ** argv) try {
     VramMeter meter;
     if (meter.free_gib() < 4.0) throw std::runtime_error("less than 4 GiB of VRAM free");
     Weights file(model);
-    file.arrange(fast);
+    file.arrange(fast && !gpu_likes_half_sums());
     file.pin();
     ggml_backend_t backend = ggml_backend_cuda_init(0);
     if (!backend) throw std::runtime_error("no CUDA device");

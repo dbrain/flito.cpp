@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """RigAnything's checkpoint -> GGUF. Needs only numpy.
 
-  convert_rig.py model.safetensors OUT.gguf
+  convert_rig.py riganything_ckpt.pt OUT.gguf
 
 Matrices become f16, norms, biases and the start token stay f32. Rows are stored one after the other, as src/rig.cu reads them.
 """
 import sys
-from gguf_file import F16, F32, kv, read_safetensors, write_gguf
+from gguf_file import F16, F32, kv, write_gguf
+from torch_file import read_torch
 
 RENAME = {"transformer.": "blocks.", "transformer_input_layernorm.": "input_norm.", "diffloss.net.": "diff.",
           "adaLN_modulation.1.": "ada."}
@@ -15,7 +16,7 @@ RENAME = {"transformer.": "blocks.", "transformer_input_layernorm.": "input_norm
 def main():
     source, out = sys.argv[1:]
     tensors = []
-    for name, x in read_safetensors(source):
+    for name, x in read_torch(source)["model"].items():
         if "_cache" in name or "attention_mask" in name:
             continue
         for a, b in RENAME.items():

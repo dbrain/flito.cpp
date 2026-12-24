@@ -65,7 +65,7 @@ int main(int argc, char ** argv) try {
     auto open = [&](const std::string & path) -> const Weights * {
         if (path.empty()) return nullptr;
         files.push_back(std::make_unique<Weights>(path));
-        if (path == model) files.back()->arrange();
+        if (path == model) files.back()->arrange(!gpu_likes_half_sums());
         files.back()->pin();
         return files.back().get();
     };

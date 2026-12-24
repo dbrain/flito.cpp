@@ -2,6 +2,7 @@
 #pragma once
 #include "attention.hpp"
 #include "blas.cuh"
+#include "half_gemm.hpp"
 #include "quants.cuh"
 #include "voxel_queries.hpp"
 #include <cuda_fp16.h>
@@ -203,7 +204,8 @@ struct Net {
     // out row = weight * x row, for half x and half or quantized weight, half or float out; stride: columns between rows of out
     template <class Out> int matmul(const std::string & name, const half * x, Out * out, int rows, int stride = 0) {
         GpuWeights::Tensor t = w->get(name + ".weight");
-        if (ggml_is_quantized(t.type)) {
+        const bool rough = ggml_is_quantized(t.type), half_sums = gpu_likes_half_sums();
+        if (rough) {
             const size_t n = (size_t) t.ne[0] * t.ne[1];
             if (expanded.n < n) expanded = DeviceArray<half>(n);
             expand(t.type, t.p, expanded, n, stream);
@@ -213,6 +215,17 @@ struct Net {
         if (t.type != GGML_TYPE_F16) throw std::runtime_error(name + ".weight must be F16: convert with --type f16");
         const int in = (int) t.ne[0], cols = (int) t.ne[1];
         const float one = 1, zero = 0;
+        // cuBLAS's all-half sums are faster still. Their error is nothing next to that of quantized weights.
+        if (half_sums && !t.arranged && !(rough && sizeof(Out) == 2) && half_gemm((const half *) t.p, x, out, rows, in, cols, stride ? stride : cols, stream)) {
+            profile.mark("matmul", stream);
+            return cols;
+        }
+        if (half_sums && rough && sizeof(Out) == 2) { // the error of all-half sums is nothing next to that of the quantization
+            const half one16 = __float2half(1.0f), zero16 = __float2half(0.0f);
+            blas_check(cublasGemmEx(blas.h, CUBLAS_OP_T, CUBLAS_OP_N, cols, rows, in, &one16, t.p, CUDA_R_16F, in, x, CUDA_R_16F, in, &zero16, out, CUDA_R_16F, stride ? stride : cols, CUBLAS_COMPUTE_16F, CUBLAS_GEMM_DEFAULT));
+            profile.mark("matmul", stream);
+            return cols;
+        }
         blas_check(cublasGemmEx(blas.h, t.arranged ? CUBLAS_OP_N : CUBLAS_OP_T, CUBLAS_OP_N, cols, rows, in, &one, t.p, CUDA_R_16F, t.arranged ? cols : in, x, CUDA_R_16F, in, &zero,
                                 out, sizeof(Out) == 2 ? CUDA_R_16F : CUDA_R_32F, stride ? stride : cols, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
         profile.mark("matmul", stream);
@@ -299,6 +312,7 @@ struct Net {
         AttentionArgs a { q.p, k.p, v.p, q.p, heads, n, context_rows ? context_rows : n };
         if (win) { a.start = win->start; a.windows = win->count; a.longest = win->longest; }
         a.lse = lse;
+        a.normed = w->has(p + "norm_q.weight") && w->has(p + "norm_k.weight");
         attention(d, a, stream);
         profile.mark("attention", stream);
         const float * b = output_bias(p + names.v, p + names.out);

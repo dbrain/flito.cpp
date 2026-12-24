@@ -210,7 +210,7 @@ private:
         if (!w) {
             const auto t = Clock::now();
             w = std::make_unique<Weights>(path);
-            if (path == model) w->arrange();
+            if (path == model) w->arrange(!gpu_likes_half_sums());
             printf("%s read in %.1f s\n", path.c_str(), std::chrono::duration<double>(Clock::now() - t).count());
         }
         if (!w->pinned()) w->pin();

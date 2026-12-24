@@ -22,13 +22,18 @@ __global__ void patch_kernel(const float * image, int side, int p, half * out, s
 // How a gather sees a map. x holds the rows of pixels from 'base' on; stride: pixels between outputs; relu: of what is read.
 struct Window { int side, dim, k, stride = 1, base = 0; bool relu = false; };
 // Rows of the k x k pixels around output pixels 'first' and on, [y][x][dim], zero outside of the map
-__global__ void around_kernel(const half * x, Window w, int first, half * out, size_t n) {
-    const size_t e = (size_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (e >= n) return;
-    const int width = w.k * w.k * w.dim, across = w.side / w.stride, row = first + e / width, c = e % width, tap = c / w.dim;
-    const int py = row / across * w.stride + tap / w.k - w.k / 2, px = row % across * w.stride + tap % w.k - w.k / 2;
-    float v = py < 0 || px < 0 || py >= w.side || px >= w.side ? 0.0f : __half2float(x[((size_t) (py - w.base) * w.side + px) * w.dim + c % w.dim]);
-    out[e] = __float2half(w.relu && v < 0 ? 0.0f : v);
+__global__ void around_kernel(const half * x, Window w, int first, half * out) { // a block: one row
+    const int across = w.side / w.stride, row = first + blockIdx.x, y = row / across * w.stride - w.k / 2, z = row % across * w.stride - w.k / 2;
+    out += (size_t) blockIdx.x * w.k * w.k * w.dim;
+    for (int i = 0; i < w.k; i++) for (int j = 0; j < w.k; j++, out += w.dim) {
+        const int py = y + i, px = z + j;
+        const bool inside = py >= 0 && px >= 0 && py < w.side && px < w.side;
+        const half * from = x + ((size_t) (py - w.base) * w.side + px) * w.dim;
+        for (int c = threadIdx.x; c < w.dim; c += blockDim.x) {
+            const half v = inside ? from[c] : __ushort_as_half(0);
+            out[c] = w.relu && (__half_as_ushort(v) & 0x8000) ? __ushort_as_half(0) : v;
+        }
+    }
 }
 
 // Bilinear. corners: the corner pixels' centres of both maps lie on each other; otherwise the maps' edges do.
@@ -76,8 +81,7 @@ struct Maps {
     int channels(const std::string & name) const { return (int) w.get(name + ".weight").ne[1]; }
 
     void around(const half * x, Window at, int first, int rows) {
-        const size_t n = (size_t) rows * at.k * at.k * at.dim;
-        around_kernel<<<blocks(n), 256, 0, s>>>(x, at, first, net.h, n);
+        around_kernel<<<rows, std::min(128, (at.dim + 31) / 32 * 32), 0, s>>>(x, at, first, net.h);
         net.profile.mark("gather", s);
     }
     void around(const half * x, int side, int dim, int k, int first, int rows) { around(x, Window { side, dim, k }, first, rows); }

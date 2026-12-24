@@ -21,6 +21,9 @@ inline cudaMemPool_t gpu_pool() { cudaMemPool_t p; CUDA_CHECK(cudaDeviceGetDefau
 inline void keep_gpu_pool() { unsigned long long all = ~0ull; CUDA_CHECK(cudaMemPoolSetAttribute(gpu_pool(), cudaMemPoolAttrReleaseThreshold, &all)); }
 inline void trim_gpu_pool() { CUDA_CHECK(cudaStreamSynchronize(nullptr)); CUDA_CHECK(cudaMemPoolTrimTo(gpu_pool(), 0)); }
 
+// RTX 40 and later: tensor cores are nearly twice as fast when they add up in half precision. FLITO_HALF_SUMS=0 turns their use off.
+bool gpu_likes_half_sums();
+
 template <class T, bool Pooled = true> struct DeviceArray {
     T *    p = nullptr;
     size_t n = 0;

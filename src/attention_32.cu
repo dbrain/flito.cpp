@@ -1,4 +1,7 @@
 #include "attention.cuh"
 void attention_32(const AttentionArgs & a, cudaStream_t stream) {
-    attention<32>(a, stream, [](flash::Flash_fwd_params & p, cudaStream_t s) { flash::run_mha_fwd_hdim32<cutlass::half_t, false>(p, s); });
+    attention<32>(a, stream, [&](flash::Flash_fwd_params & p, cudaStream_t s) {
+        if (a.normed && gpu_likes_half_sums()) run_kernel<HalfSumTraits<32, 128, 128, 4>>(p, s);
+        else run_kernel<Flash_fwd_kernel_traits<32, 128, 128, 4, false, false, cutlass::half_t>>(p, s);
+    });
 }
