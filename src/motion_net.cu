@@ -511,6 +511,7 @@ std::vector<std::vector<float>> encode_prompts(const Weights & file, const std::
     const float * far = (const float *) vocab.at("distance")->data; // [32 buckets][heads]
     GpuWeights w(file, "text", "blocks");
     Net net(w, dim, 0, 0);
+    net.wide = true;
     const int ff = (int) file.tensors("text").at("blocks.0.down.weight")->ne[0];
     struct Text { int n; DeviceArray<float> x, bias; };
     std::vector<Text> texts;

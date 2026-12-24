@@ -190,6 +190,8 @@ struct Net {
     DeviceArray<float> lse, bias; // bias: see attend
     DeviceArray<half>  expanded;  // the quantized matrix in use
 
+    bool wide = false; // its sums leave the range of half precision, even those of 64 products
+
     // widest: columns of the widest matmul input and output. 0 and 0: the caller sets h and y.
     Net(const GpuWeights & weights, int d, int widest_in, int widest_out)
         : w(&weights), stream(weights.stream()), dim(d), own((size_t) CHUNK * (widest_in + widest_out)), bias(d) {
@@ -204,7 +206,7 @@ struct Net {
     // out row = weight * x row, for half x and half or quantized weight, half or float out; stride: columns between rows of out
     template <class Out> int matmul(const std::string & name, const half * x, Out * out, int rows, int stride = 0) {
         GpuWeights::Tensor t = w->get(name + ".weight");
-        const bool rough = ggml_is_quantized(t.type), half_sums = gpu_likes_half_sums();
+        const bool rough = ggml_is_quantized(t.type), half_sums = !wide && gpu_likes_half_sums();
         if (rough) {
             const size_t n = (size_t) t.ne[0] * t.ne[1];
             if (expanded.n < n) expanded = DeviceArray<half>(n);
@@ -215,7 +217,6 @@ struct Net {
         if (t.type != GGML_TYPE_F16) throw std::runtime_error(name + ".weight must be F16: convert with --type f16");
         const int in = (int) t.ne[0], cols = (int) t.ne[1];
         const float one = 1, zero = 0;
-        // cuBLAS's all-half sums are faster still. Their error is nothing next to that of quantized weights.
         if (half_sums && !t.arranged && !(rough && sizeof(Out) == 2) && half_gemm((const half *) t.p, x, out, rows, in, cols, stride ? stride : cols, stream)) {
             profile.mark("matmul", stream);
             return cols;
