@@ -37,7 +37,8 @@ backgrounds, `rig` makes skeletons, `motion` animates them, `draw` turns text in
 
 ## Licences
 
-The code's sources are in `NOTICE`. **The weights have their own licences, and with the default set the whole is for non-commercial use:**
+The code written for this repository is MIT-0: do what you want with it. The parts ported from or built on other projects keep
+their licences (Apache 2.0, MIT, BSD), listed in `NOTICE`. **The weights have their own licences, and with the default set the whole is for non-commercial use:**
 
 | Model | For | Weights |
 |---|---|---|
