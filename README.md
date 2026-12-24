@@ -3,6 +3,8 @@
 Type "a grumpy dwarf blacksmith", or drop in a photo or a drawing, and get a textured, rigged, animated 3D character (.glb) a few
 seconds later. Native C++/CUDA, one process, under 0.8 GiB of VRAM, no Python at run time.
 
+![Eight drawn pictures, each next to the 3D model made from it](docs/examples.jpg)
+
 | | RTX 3060 | RTX 5060 Ti |
 |---|---|---|
 | Text to picture, 768 x 768 | 3.6 s | 1.4 s |
@@ -12,33 +14,34 @@ seconds later. Native C++/CUDA, one process, under 0.8 GiB of VRAM, no Python at
 
 Weights already in RAM, nothing else on the card.
 
-## Needs
-
-- An NVIDIA RTX 30, 40 or 50 with 1 GiB free. Measured on the two above; RTX 40 should work and is untested. RTX 20 and older don't.
-- Linux with Docker (with Compose) and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html),
-  and a driver for which `nvidia-smi` says CUDA 13.3 or later.
-- A CPU with AVX2, and about 11 GB of free RAM with everything loaded; 4 GB without the drawing model.
-- Disk: 11 GB for the models, about 40 GB free while they are converted.
-
 ## Start
 
-    git clone --recurse-submodules https://github.com/dbrain/flito.cpp && cd flito.cpp
-    docker compose build flito                  # a few minutes
+You need Linux, an NVIDIA RTX 30, 40 or 50, and Docker with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). Then:
+
+    mkdir flito && cd flito
+    curl -O https://raw.githubusercontent.com/dbrain/flito.cpp/main/compose.yaml
     docker compose run --rm get-models          # once: downloads 27 GB, converts, tidies up
     docker compose up -d
 
-Then open http://localhost:8098. The first job reads the weights from disk and takes 10 to 20 seconds longer.
-With several cards: `FLITO_GPU=1 docker compose up -d`, by number or UUID from `nvidia-smi -L`. `FLITO_PORT` changes the port.
+Open http://localhost:8098, type what you want, done. The first job reads the weights from disk and takes 10 to 20 seconds longer.
 
-There is **no login**: anyone who can reach the port can use it. Don't put it on the internet as it is.
+- **Card:** 1 GiB of free VRAM. Measured on the two above; RTX 40 should work and is untested. RTX 20 and older don't.
+- **Driver:** 580 or newer is what NVIDIA asks for with CUDA 13; tested with 620.
+- **CPU and RAM:** AVX2, and about 11 GB of free RAM with everything loaded; 4 GB without the drawing model.
+- **Disk:** 11 GB for the models, about 40 GB free while they are converted.
+- **Several cards:** `FLITO_GPU=1 docker compose up -d`, by number or UUID from `nvidia-smi -L`. `FLITO_PORT` changes the port.
+- **No login:** anyone who can reach the port can use it. Don't put it on the internet as it is.
+- **Newer version:** `docker compose pull && docker compose up -d`.
 
 `get-models` can be stopped and run again; it goes on where it was. `--only shape,matte` fetches a part: `shape` is required, `matte` removes
 backgrounds, `rig` makes skeletons, `motion` animates them, `draw` turns text into pictures. `--rmbg` adds a second background remover.
 
 ## Licences
 
-The code written for this repository is MIT-0: do what you want with it. The parts ported from or built on other projects keep
-their licences (Apache 2.0, MIT, BSD), listed in `NOTICE`. **The weights have their own licences, and with the default set the whole is for non-commercial use:**
+The code written for this repository is MIT-0: do what you want with it. The parts that come from other projects keep their licences, listed in `NOTICE`.
+
+**What you run is for non-commercial use.** Several of the weights say so, and so does the code of the rigging step, which is a port of Adobe's RigAnything
+(`src/rig.cu`, `src/rig.hpp`, `tools/convert_rig.py`: noncommercial research only).
 
 | Model | For | Weights |
 |---|---|---|
@@ -61,6 +64,9 @@ parts; short prompts give the model much freedom. The kind matters: "Person" get
     curl -F image=@photo.png -o thing.glb localhost:8098/v1/generate
     curl -F image=@photo.png -o cut.png localhost:8098/v1/matte
 
+**From an LLM:** [docs/llm.md](docs/llm.md) has instructions for it, a tool definition, and a script that goes from one line to a model:
+`python3 examples/describe.py "a santa made of bread" --llm http://localhost:11434/v1`.
+
 Every step also runs alone: `/v1/draw`, `/v1/matte`, `/v1/generate` with `"texture": false` for just the shape, and `/v1/rig` and `/v1/animate` for
 any .glb, also one that was not made here. The API is described at the top of `src/server.cpp`. Characters get empty nodes `Grip Right` and
 `Grip Left`, things made with `"held": true` get `Grip`: laying one over the other puts the thing into the hand (`src/grip.hpp`).
@@ -79,6 +85,11 @@ Server options (`command:` in `compose.yaml`): `--models DIR` takes what `get-mo
 The `cache` volume keeps the kernels that CUDA's libraries compile for an RTX 50 on first use. Without it, that costs about 14 seconds per new container.
 
 ## Development
+
+    git clone --recurse-submodules https://github.com/dbrain/flito.cpp && cd flito.cpp
+    docker compose build                        # the image, from your copy: a few minutes
+
+Or without the image, for quick rebuilds:
 
     ./dev.sh image && ./dev.sh build
     ./dev.sh run build/flito --model models/flito-4step-f16.gguf --matte models/ben3-f16.gguf --rig models/rig-f16.gguf \
@@ -127,7 +138,7 @@ Notes:
 - `cut_drawing` in `matte.cpp` cuts a drawing out of its paper and keeps what the outlines enclose (`"matting": "drawing"`)
 - `facing.cpp` finds which way a vehicle points: a request's `"facing"` says roughly (`"right"` for one drawn from the side), the shape's mirror symmetry
   says exactly. Without it the side that the image shows counts as the front.
-- `gltf.cpp` writes our models and adds skeletons and clips to any .glb. `game_asset.cpp` is Paperworld's contract, for `/v1/image-to-rig`.
+- `gltf.cpp` writes our models and adds skeletons and clips to any .glb. `game_asset.cpp` makes models a game can use as they are, for `/v1/image-to-rig`.
 - `parts.cpp` works out which chain of bones is which: from the request's `parts` ("wing", flap, 2) where the skeleton has them, else
   from its shape. It names the bones, gives UniMate its labels, says which way the model looks and how each part moves. A skeleton
   without all that was asked for is made again, up to six times at 0.3 s each, and the best is kept. Try it on a rigged file

@@ -1,4 +1,4 @@
-// The contract of Paperworld's generated models: one root node that centres the model, makes its largest side 1 m and turns it to
+// Models that a game can use as they are, for /v1/image-to-rig: one root node that centres the model, makes its largest side 1 m and turns it to
 // look along -z, and a manifest that says what is in the file and which bones are arms, legs, head and tail.
 #pragma once
 #include "gltf.hpp"

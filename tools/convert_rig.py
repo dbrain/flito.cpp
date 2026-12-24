@@ -5,6 +5,8 @@
 
 Matrices become f16, norms, biases and the start token stay f32. Rows are stored one after the other, as src/rig.cu reads them.
 """
+# Ported from RigAnything, https://github.com/Isabella98Liu/RigAnything, Copyright (c) 2025, Adobe Inc. and its licensors. All rights
+# reserved. This file is under the Adobe Research License, licenses/RigAnything.txt: noncommercial research purposes only.
 import sys
 from gguf_file import F16, F32, kv, write_gguf
 from torch_file import read_torch

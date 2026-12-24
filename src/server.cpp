@@ -1,5 +1,4 @@
-// flito-server: image -> model over HTTP, one job at a time. Speaks the SPAR3D service's API, so a client of that only needs
-// another address:
+// flito-server: image or text -> model over HTTP, one job at a time. As jobs:
 //   GET  /v1/health
 //   POST /v1/image-to-rig[?wait=1]   multipart: "request" (JSON, optional) + "image", or the image as the body -> job
 //        The model also follows the contract in game_asset.hpp, whose manifest is the job's metadata.game_asset.

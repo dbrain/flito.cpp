@@ -4,11 +4,11 @@
   run.py NAME IMAGE_URL FLITO_URL OUT_DIR [--size 512x512] [--args JSON] [--only id,id] [--ways raw,game,rig] [--wrap FILE]
 
 IMAGE_URL: a stable-diffusion.cpp server (POST /v1/images/generations); --args is its sd_cpp_extra_args.
-Every prompt runs as typed ("raw") and as Paperworld sends it ("game": the sheet's description and its fixed wrapper, read from
---wrap, paperworld/server/src/prompting.rs), and in a pose made for rigging ("rig": the words as typed, or "look" where those
+Every prompt runs as typed ("raw") and as a game would send it ("game": the sheet's description and --wrap, a text file with what
+to add to each), and in a pose made for rigging ("rig": the words as typed, or "look" where those
 ask for an action). Pictures that exist are kept. OUT_DIR/results.json is what index.html shows.
 """
-import argparse, base64, io, json, os, re, time, urllib.request
+import argparse, base64, io, json, os, time, urllib.request
 import numpy as np
 from PIL import Image
 
@@ -16,11 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def wrapper(path):
-    text = open(path).read()
-    def const(name):
-        body = re.search(rf'^const {name}: &str = "(.*?)";', text, re.S | re.M).group(1)
-        return re.sub(r"\\\n\s*", "", body)
-    return f"{const('STAGING')}, {const('REQUIRED')}"
+    return open(path).read().strip() if path else PLAIN
 
 
 # Asked for when the picture only exists to become a rigged model. Affirmative throughout: without CFG, naming a thing draws it.
@@ -110,7 +106,7 @@ def main():
     a.add_argument("--args", default="{}")
     a.add_argument("--only", default="")
     a.add_argument("--ways", default="raw,game,rig")
-    a.add_argument("--wrap", default=os.path.join(HERE, "../../../paperworld/server/src/prompting.rs"))
+    a.add_argument("--wrap")
     a = a.parse_args()
     wrap = wrapper(a.wrap)
     folder = os.path.join(a.out, a.name)

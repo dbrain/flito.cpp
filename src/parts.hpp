@@ -1,11 +1,11 @@
 // What moves on a model: finds the parts that a character sheet lists on the skeleton, names the bones after them and says
-// how Paperworld should move them.
+// how a game should move them.
 #pragma once
 #include "model.hpp"
 
 struct Part { std::string name, motion; int count; }; // motion: "spin", "swing", "flap", "bob" or "none"
 
-struct MovingBone { // a bone that Paperworld turns
+struct MovingBone { // a bone that the game turns
     int joint;
     std::string part, label, motion; // part: the sheet's own word, if it had one
     int instance = 0;                // which of the parts of that name

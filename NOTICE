@@ -1,25 +1,33 @@
-FlexiCubes: src/flexicubes.cu is a CUDA rewrite of, and src/flexicubes_tables.h is generated from,
-https://github.com/nv-tlabs/FlexiCubes. Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES, Apache License 2.0.
+The code written for this repository is MIT-0 (LICENSE). These parts are not, or come from elsewhere. Full texts are in licenses/.
 
+src/rig.cu, src/rig.hpp, tools/convert_rig.py: ported from RigAnything, https://github.com/Isabella98Liu/RigAnything,
+  Copyright (c) 2025, Adobe Inc. and its licensors. All rights reserved. Adobe Research License: noncommercial research purposes only.
+  A program or image built with them, which is the default, is under that limit as a whole.
+
+FLiTo's networks (src/networks.cu, generator.cpp, occupancy.cu, splats.cu, mesh_upsample.cu, voxel_*.cpp): ported from OzzyGT/flito_custom_blocks,
+  Apache License 2.0, The HuggingFace Team, a reimplementation of https://github.com/apple-aiml-research/ml-flito, Copyright (C) 2026 Apple Inc.
+  Changed: rewritten in C++ and CUDA. The occupancy decoder is TRELLIS's, https://github.com/microsoft/TRELLIS, MIT.
+src/flexicubes.cu is a CUDA rewrite of, and src/flexicubes_tables.h is generated from, https://github.com/nv-tlabs/FlexiCubes,
+  Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES, Apache License 2.0.
+src/rmbg.cu, src/ben3.cu: follow https://github.com/Acly/vision.cpp, MIT. RMBG-2.0's architecture is BiRefNet, https://github.com/ZhengPeng7/BiRefNet, MIT.
+  BEN3 is by PramaLLC, MIT.
+src/motion_net.cu, src/motion.cpp: UniMate by Linzhan Mou, MIT.
+src/draw_net.cu, src/draw_decoder.cu, src/text_net.cu, src/quantize_main.cpp: follow https://github.com/leejet/stable-diffusion.cpp, MIT.
+src/torch_randn.hpp: PyTorch's random numbers, BSD 3-Clause.
+
+ggml: https://github.com/ggml-org/ggml, MIT.
 thirdparty/flash_attention: https://github.com/Dao-AILab/flash-attention, BSD 3-Clause, with NVIDIA CUTLASS, BSD 3-Clause.
-
 thirdparty/meshoptimizer: https://github.com/zeux/meshoptimizer, MIT. thirdparty/xatlas.*: https://github.com/jpcy/xatlas, MIT.
 thirdparty/httplib.h: https://github.com/yhirose/cpp-httplib, MIT. thirdparty/json.hpp: https://github.com/nlohmann/json, MIT.
+thirdparty/stb_image*.h: Sean Barrett, public domain or MIT.
+ui/vendor: three.js and fflate, MIT, see ui/vendor/LICENSE.
+Linked into the programs: libjpeg-turbo, IJG and BSD 3-Clause (this software is based in part on the work of the Independent JPEG
+  Group), and zlib. The Docker image also carries NVIDIA's cuBLAS and cuFFT, under the CUDA Toolkit End User License Agreement.
 
-libjpeg-turbo (linked statically): https://libjpeg-turbo.org, IJG and BSD 3-Clause. This software is based in part on the work of the Independent JPEG Group.
-
-thirdparty/stb_image.h: Sean Barrett, public domain or MIT.
-
-The model code was ported from OzzyGT/flito_custom_blocks (Apache License 2.0, The HuggingFace Team), a
-reimplementation of apple-aiml-research/ml-flito. The occupancy decoder is TRELLIS's (Microsoft, MIT).
-
-FLiTo weights are Apple's: machine learning research only, non-commercial. They are not part of this repository.
-
-The other networks were ported from, and need weights by:
-- RMBG-2.0 (BRIA AI): weights for non-commercial use only. Architecture: BiRefNet (ZhengPeng7, MIT). src/rmbg.cu follows vision.cpp's version (MIT).
-- BEN3 (PramaLLC): implementation and weights MIT, on Meta's DINOv3, whose own license applies to the encoder.
+None of the weights are part of this repository or the image. Those that get-models fetches have licences of their own:
+- FLiTo (Apple): machine learning research only, non-commercial.
 - RigAnything (Adobe): Adobe Research License, non-commercial research only.
-  Copyright (c) 2025, Adobe Inc. and its licensors. All rights reserved.
-- UniMate (Linzhan): code MIT, weights CC BY-NC 4.0. Its text encoder is flan-t5-base (Google, Apache License 2.0).
+- UniMate (Linzhan Mou): CC BY-NC 4.0. Its text encoder is flan-t5-base (Google, Apache License 2.0).
+- BEN3 (PramaLLC): MIT, on Meta's DINOv3, whose own license applies to the encoder.
+- RMBG-2.0 (BRIA AI), optional: non-commercial use only.
 - MOSS-Image (OpenMOSS), Qwen3.5-9B (Alibaba), the FLUX.2 small decoder (Black Forest Labs) and the MOSS-SFT-Distill LoRAs (lvladikov): Apache License 2.0.
-None of the weights are part of this repository.

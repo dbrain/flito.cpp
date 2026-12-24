@@ -1,3 +1,5 @@
+// Ported from RigAnything, https://github.com/Isabella98Liu/RigAnything, Copyright (c) 2025, Adobe Inc. and its licensors. All rights
+// reserved. This file is under the Adobe Research License, licenses/RigAnything.txt: noncommercial research purposes only.
 // RigAnything: a skeleton and skinning weights for any closed mesh.
 #pragma once
 #include "gpu_weights.hpp"
