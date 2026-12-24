@@ -129,16 +129,28 @@ struct Labels {
         std::sort(legs.begin(), legs.end(), [&](int a, int b) { return t.lowest(a) < t.lowest(b); });
         if (legs.size() < 2) return false;
         const float height = t.highest(0) - t.lowest(0);
-        if (t.lowest(legs[1]) > t.p[0][1] - 0.1f * height || t.p[chest][1] < t.p[0][1]) return false;
+        const float lean = std::hypot(t.p[chest][0] - t.p[0][0], t.p[chest][2] - t.p[0][2]);
+        if (t.lowest(legs[1]) > t.p[0][1] - 0.1f * height || t.p[chest][1] - t.p[0][1] < 0.5f * lean) return false; // a dinosaur's back is level
         std::vector<int> limbs = t.kids[chest];
-        // the head: where the branch ends highest and closest to the middle
-        const int neck = *std::max_element(limbs.begin(), limbs.end(), [&](int a, int b) {
-            auto score = [&](int j) { const V3 & e = t.p[t.main_path(j).back()]; return e[1] - std::fabs(e[0] - t.p[chest][0]); };
-            return score(a) < score(b);
-        });
-        limbs.erase(std::find(limbs.begin(), limbs.end(), neck));
-        std::sort(limbs.begin(), limbs.end(), [&](int a, int b) { return t.size[a] > t.size[b]; });
-        if (t.main_path(limbs[1]).size() < 3) return false;
+        // The arms are the two that mirror each other where they start, however they are held; the neck is what goes up most of the others
+        int one = -1, two = -1, neck = -1;
+        float least = 1e30f;
+        for (size_t a = 0; a < limbs.size(); a++) for (size_t b = a + 1; b < limbs.size(); b++) {
+            const std::vector<int> x = t.main_path(limbs[a]), y = t.main_path(limbs[b]);
+            if (x.size() < 3 || y.size() < 3) continue;
+            const V3 & c = t.p[chest], & u = t.p[x[0]], & v = t.p[y[0]];
+            const float apart = std::hypot(u[0] - v[0], u[2] - v[2]), off = std::hypot(u[0] + v[0] - 2 * c[0], u[2] + v[2] - 2 * c[2]);
+            int other = -1;
+            for (int k : limbs) if (k != limbs[a] && k != limbs[b]) {
+                auto rise = [&](int j) { return t.p[j][1] - c[1] - std::hypot(t.p[j][0] - c[0], t.p[j][2] - c[2]); };
+                if (other < 0 || rise(k) > rise(other)) other = k;
+            }
+            const float cost = off / std::max(apart, 1e-6f) + std::fabs(u[1] - v[1]) / std::max(apart, 1e-6f) + std::fabs((float) x.size() - y.size()) / 4
+                               - 0.5f * (t.p[t.main_path(other)[0]][1] - c[1]) / height;
+            if (cost < least) { least = cost; one = limbs[a]; two = limbs[b]; neck = other; }
+        }
+        if (neck < 0) return false;
+        limbs = { one, two };
         out[0] = "Hips";
         for (int j : spine) out[j] = "Spine";
         const std::vector<int> head = t.main_path(neck);

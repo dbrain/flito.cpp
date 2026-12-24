@@ -9,6 +9,7 @@
 #include <cstring>
 #include <future>
 #include <map>
+#include <tuple>
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -47,6 +48,7 @@ struct Rigged {
     std::optional<float> facing;
     std::optional<Tube> body; // of a snake or a worm; replaces the network's skeleton
     int tries = 0;
+    float best = 0;
     bool as_tube(const Mesh & model, const PipelineOptions & o) {
         body = tube(model);
         if (!body) return false;
@@ -64,8 +66,25 @@ struct Rigged {
         for (; tries < o.RIG_TRIES; tries++) {
             Rig r = make_rig(file, model, o.rig_seed + 7919 * tries);
             Anatomy a = study(r.skeleton, o.parts, model.vertices, facing ? &*facing : nullptr);
-            if (!tries || a.found + a.score > anatomy.found + anatomy.score) { rig = std::move(r); anatomy = std::move(a); }
-            if (anatomy.good) { tries++; break; }
+            // Without a list of parts, what looks like a person has to have both sides alike, and what looks like nothing gets a few more chances
+            const bool alone = o.parts.empty() && o.humanoid && !o.as_pictured;
+            const float alike = alone ? likeness(r.skeleton, a.labels, model.vertices) : 0;
+            const bool known = std::any_of(a.labels.begin(), a.labels.end(), [](const std::string & l) { return l != "Bone"; });
+            auto robed = [&] { // how good it is once it has legs
+                Skeleton s = r.skeleton;
+                std::vector<std::string> labels, names;
+                std::vector<Skin> none;
+                return give_legs(s, labels, names, { &model.vertices }, none) ? 0.95f * likeness(s, labels, model.vertices) : 0;
+            };
+            float lo[3] { 1e30f, 1e30f, 1e30f }, hi[3] { -1e30f, -1e30f, -1e30f };
+            for (const auto & p : model.vertices) for (int k = 0; k < 3; k++) { lo[k] = std::min(lo[k], p[k]); hi[k] = std::max(hi[k], p[k]); }
+            const bool lies = std::max(hi[0] - lo[0], hi[1] - lo[1]) > hi[2] - lo[2]; // longer than tall
+            const float score = !alone ? a.found + a.score : known ? alike + (a.crawls.empty() || lies ? 0.01f : 0) : robed();
+            const bool animal = known && !alike && lies; // its legs were found
+            const bool same = tries && std::fabs(score - best) < 0.04f && score > 0.55f; // it will not get better
+            if (!tries || score > best) { rig = std::move(r); anatomy = std::move(a); best = score; }
+            if (alone && !anatomy.crawls.empty() && lies) { tries++; break; }
+            if (alone ? tries + 1 >= (best > 0.02f ? 4 : 3) || best > 0.75f || same || animal : anatomy.good) { tries++; break; }
         }
         if (!anatomy.crawls.empty()) { const Anatomy before = anatomy; if (!as_tube(model, o)) anatomy = before; }
     }
@@ -93,6 +112,19 @@ std::vector<Animation> clips(const Models & models, const Skeleton & skeleton, c
     const std::vector<HandTurn> hands = hand_turns(skeleton, a.labels, a.heading, surface);
     for (size_t i = 0; i < r.size(); i++) { turn_hands(r[i], hands); finish(r[i], skeleton, o.animations[i].ends); }
     return r;
+}
+Turn round(float heading) { // so that what looks there looks along +x
+    const float c = std::cos(heading), s = std::sin(heading);
+    return { { { c, s, 0 }, { -s, c, 0 }, { 0, 0, 1 } } };
+}
+Turn operator*(const Turn & a, const Turn & b) {
+    Turn r {};
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) r[i][j] += a[i][k] * b[k][j];
+    return r;
+}
+void become(Anatomy & a, const Humanoid & h) {
+    a.labels = h.labels; a.names = h.names; a.heading = 0;
+    a.moving.clear(); a.sheet.assign(h.labels.size(), 0);
 }
 std::vector<ClipReport> about(const std::vector<Animation> & moves, const PipelineOptions & o) {
     std::vector<ClipReport> r;
@@ -181,13 +213,34 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
     Skeleton skeleton = made.rig.skeleton;
     Anatomy anatomy = made.anatomy; // the skinning beside this still reads the other
     std::vector<std::array<float, 3>> seen = simple.get()[0].vertices;
-    const std::optional<Turn> lay = o.limbless || !anatomy.crawls.empty() ? lay_flat(seen) : std::nullopt;
-    if (lay) {
-        for (auto & p : seen) p = *lay * p;
-        if (o.rig) { skeleton = turned(skeleton, *lay); anatomy = study(skeleton, o.parts, seen, facing ? &*facing : nullptr); }
-    }
+    const Front front = o.as_pictured ? Front::X : Front::Z;
+    std::optional<Turn> lay;
+    auto turn = [&](const Turn & t) {
+        for (auto & p : seen) p = t * p;
+        if (o.rig) { skeleton = turned(skeleton, t); anatomy = study(skeleton, o.parts, seen, facing ? &*facing : nullptr); }
+        lay = lay ? t * *lay : t;
+    };
+    if (o.limbless || !anatomy.crawls.empty()) if (const auto flat = lay_flat(seen)) turn(*flat);
+    std::vector<Skin> skins;
+    std::optional<Humanoid> person;
+    if (o.rig && o.humanoid && !o.as_pictured && anatomy.crawls.empty()) stage("humanoid", [&] {
+        skins = skinning.get();
+        const auto before = std::make_tuple(skeleton, anatomy, skins);
+        if (!likeness(skeleton, anatomy.labels)) {
+            std::vector<const std::vector<std::array<float, 3>> *> surfaces;
+            for (const Mesh & m : simple.get()) surfaces.push_back(&m.vertices);
+            give_legs(skeleton, anatomy.labels, anatomy.names, surfaces, skins);
+        }
+        person = humanoid(skeleton, anatomy.labels, anatomy.names, anatomy.heading, { seen, simple.get()[0].faces }, skins[0]);
+        if (!person) { std::tie(skeleton, anatomy, skins) = before; return; }
+        for (size_t i = 0; i < seen.size(); i++) seen[i] = person->moved(skins[0].joints[i], skins[0].weights[i], seen[i]);
+        skeleton = person->skeleton;
+        become(anatomy, *person);
+        facing = 0;
+    });
+    if (const float heading = o.rig ? anatomy.heading : facing.value_or(0); !o.as_pictured && !person && std::fabs(heading) > 0.02f) { facing = 0; turn(round(heading)); }
     std::vector<Grip> grips;
-    if (o.held) grips = { handle(simple.get()[0], facing.value_or(0)) };
+    if (o.held) grips = { handle({ seen, simple.get()[0].faces }, facing.value_or(0)) };
     else if (o.rig && anatomy.crawls.empty()) grips = hand_grips(find_hands(skeleton, anatomy.labels, anatomy.heading, seen));
     std::vector<Animation> moves;
     std::string not_animated;
@@ -203,22 +256,30 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
     });
     std::vector<Gltf> r;
     stage("pack", [&] {
-        std::vector<Skin> skins;
-        if (o.rig) skins = skinning.get();
+        if (o.rig && skins.empty()) skins = skinning.get();
         for (size_t i = 0; i < low.size(); i++) {
             if (lay) {
                 for (auto & p : low[i].position) p = *lay * p;
                 for (auto & v : low[i].normal) v = *lay * v;
                 for (auto & t : low[i].tangent) { const std::array<float, 3> v = *lay * std::array<float, 3> { t[0], t[1], t[2] }; t = { v[0], v[1], v[2], t[3] }; }
             }
-            r.push_back(model_gltf(low[i], textures[i]));
-            if (o.held) add_grip(r[i], Front::X, grips[0]);
-            if (!o.rig) continue;
             Skin s; // the unwrap has split vertices along its seams
-            for (int32_t v : low[i].of) { s.joints.push_back(skins[i].joints[v]); s.weights.push_back(skins[i].weights[v]); }
-            add_skeleton(r[i], Front::X, skeleton, anatomy.names, s);
-            for (const Grip & g : grips) add_grip(r[i], Front::X, g);
-            if (!moves.empty()) add_animations(r[i], Front::X, moves);
+            if (o.rig) for (int32_t v : low[i].of) { s.joints.push_back(skins[i].joints[v]); s.weights.push_back(skins[i].weights[v]); }
+            if (person) for (size_t v = 0; v < low[i].position.size(); v++) {
+                auto go = [&](const std::array<float, 3> & p, bool direction) { return person->moved(s.joints[v], s.weights[v], p, direction); };
+                low[i].position[v] = go(low[i].position[v], false);
+                low[i].normal[v] = go(low[i].normal[v], true);
+                if (low[i].tangent.empty()) continue;
+                auto & t = low[i].tangent[v];
+                const std::array<float, 3> a = go({ t[0], t[1], t[2] }, true);
+                t = { a[0], a[1], a[2], t[3] };
+            }
+            r.push_back(model_gltf(low[i], textures[i], front));
+            if (o.held) add_grip(r[i], front, grips[0]);
+            if (!o.rig) continue;
+            add_skeleton(r[i], front, skeleton, anatomy.names, person ? person->moved(s) : s, person ? person->axes : std::vector<Humanoid::Axes>());
+            for (const Grip & g : grips) add_grip(r[i], front, g);
+            if (!moves.empty()) add_animations(r[i], front, moves);
         }
     });
     const double seconds = since(t0);
@@ -234,7 +295,7 @@ std::vector<Gltf> image_to_model(const Models & models, VramMeter & meter, const
             "  photo: silhouettes overlap %.3f at distance %.2f scale %.3f, covers %.0f%% of the surface; splat colour error %.1f -> %.1f of 255\n",
             l.position.size(), l.charts, l.atlas_used * 100, tex.overlap, tex.distance, tex.scale, tex.photo_share * 100, tex.color_error_before, tex.color_error);
         if (!not_animated.empty()) n = (int) strlen(b), snprintf(b + n, sizeof b - n, "  no animations: %s\n", not_animated.c_str());
-        *report = { b, seconds, stage.peak, std::move(faces), skeleton, anatomy, o.rig ? anatomy.heading : facing.value_or(0), made.tries, matted, std::move(cut), not_animated, about(moves, o), grips };
+        *report = { b, seconds, stage.peak, std::move(faces), skeleton, anatomy, o.rig ? anatomy.heading : facing.value_or(0), made.tries, matted, std::move(cut), not_animated, about(moves, o), grips, person.has_value(), person ? person->added : std::vector<std::string>(), person && person->arms_kept };
     }
     return r;
 }
@@ -251,6 +312,8 @@ void move_model(const Models & models, VramMeter & meter, Gltf & model, Front fr
     if (o.limbless) made.facing = o.facing;
     std::future<std::vector<Skin>> skinning;
     Skeleton skeleton;
+    Skin skin;
+    std::optional<Humanoid> person;
     if (o.rig) {
         stage("read", [&] {
             all = surface(model, front);
@@ -259,6 +322,18 @@ void move_model(const Models & models, VramMeter & meter, Gltf & model, Front fr
         stage("rig", [&] { made.make(*models.rig, seen, o); });
         skeleton = made.rig.skeleton;
         skinning = std::async(std::launch::async, [&] { return made.skins({ &all }); });
+        if (o.humanoid && made.anatomy.crawls.empty()) stage("humanoid", [&] {
+            std::vector<Skin> one = skinning.get();
+            const auto before = std::make_tuple(skeleton, made.anatomy, one[0]);
+            if (!likeness(skeleton, made.anatomy.labels)) give_legs(skeleton, made.anatomy.labels, made.anatomy.names, { &all.vertices }, one);
+            skin = std::move(one[0]);
+            person = humanoid(skeleton, made.anatomy.labels, made.anatomy.names, made.anatomy.heading, all, skin);
+            if (person && !move_vertices(model, front, [&](size_t v, const std::array<float, 3> & p, bool direction) { return person->moved(skin.joints[v], skin.weights[v], p, direction); })) person.reset();
+            if (!person) { std::tie(skeleton, made.anatomy, skin) = before; return; }
+            skin = person->moved(skin);
+            skeleton = person->skeleton;
+            become(made.anatomy, *person);
+        });
     } else {
         skeleton = read_skeleton(model, front);
         made.anatomy = study(skeleton, o.parts, surface(model, front).vertices, made.facing ? &*made.facing : nullptr);
@@ -269,9 +344,9 @@ void move_model(const Models & models, VramMeter & meter, Gltf & model, Front fr
     if (made.anatomy.crawls.empty()) hands = find_hands(skeleton, made.anatomy.labels, made.anatomy.heading, surface(model, front).vertices);
     if (o.hold_poses) for (Animation & a : hold_poses(skeleton, made.anatomy.labels, made.anatomy.heading, hands)) moves.push_back(std::move(a));
     stage("pack", [&] {
-        if (o.rig) add_skeleton(model, front, skeleton, made.anatomy.names, skinning.get()[0]);
+        if (o.rig) add_skeleton(model, front, skeleton, made.anatomy.names, skin.joints.empty() ? skinning.get()[0] : skin, person ? person->axes : std::vector<Humanoid::Axes>());
         for (const Grip & g : hand_grips(hands)) add_grip(model, front, g);
         if (!moves.empty()) add_animations(model, front, moves);
     });
-    if (report) { *report = {}; report->seconds = since(t0); report->peak_gib = stage.peak; report->skeleton = skeleton; report->anatomy = made.anatomy; report->heading = made.anatomy.heading; report->rig_tries = made.tries; report->clips = about(moves, o); report->faces = { o.rig ? (int) all.faces.size() : 0 }; }
+    if (report) { *report = {}; report->seconds = since(t0); report->peak_gib = stage.peak; report->skeleton = skeleton; report->anatomy = made.anatomy; report->heading = made.anatomy.heading; report->humanoid = person.has_value(); if (person) { report->added = person->added; report->arms_kept = person->arms_kept; } report->rig_tries = made.tries; report->clips = about(moves, o); report->faces = { o.rig ? (int) all.faces.size() : 0 }; }
 }

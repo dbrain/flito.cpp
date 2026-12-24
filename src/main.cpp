@@ -48,6 +48,7 @@ int main(int argc, char ** argv) try {
         else if (a == "--no-photo") o.texture.photo = false;
         else if (a == "--no-normal-map") o.texture.normals = false;
         else if (a == "--hollow") o.fill = false;
+        else if (a == "--plain-skeleton") o.humanoid = false;
         else if (a == "--full-mesh") o.untextured = next();
         else if (a == "--repeat") repeat = std::stoi(next());
         else throw std::runtime_error("unknown option " + a + "\n" + USAGE);
@@ -102,6 +103,7 @@ int main(int argc, char ** argv) try {
         else {
             g = read_glb(given.data(), given.size());
             move_model(models, meter, g, front.empty() ? front_of(g) : front_named(front), o, &r);
+            if (o.rig) { printf("  skeleton: %d tries, %zu joints, %s names%s", r.rig_tries, r.skeleton.joints.size(), r.arms_kept ? "arms as they were, Mixamo's" : r.humanoid ? "Mixamo's" : "plain", r.added.empty() ? "" : ", added"); for (const std::string & n : r.added) printf(" %s", n.c_str()); printf("\n"); }
         }
         const std::vector<uint8_t> bytes = glb_bytes(g);
         printf("%s  total %.2f s, peak %.2f GiB, %.1f MB\n", r.text.c_str(), r.seconds, r.peak_gib, bytes.size() / 1e6);

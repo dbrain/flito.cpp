@@ -39,5 +39,6 @@ Post its arguments unchanged to `/v1/generate`; the answer is the .glb. With `?w
 
 - To try again with the same description, change `seed`. That is also quicker, as the description is not read again.
 - More motions for a finished model: post it to `/v1/animate` as `model`, with `request={"animations": {...}}`. About half a second each.
+- People and human-like creatures come with Mixamo's bone names in a T-pose, so other tools' clips fit too.
 - flito needs under 0.8 GiB of VRAM, so it often fits beside a local LLM.
 - All request fields are described at the top of `src/server.cpp`.

@@ -68,6 +68,7 @@ V3d to_gl(const V3d & p, Front f) {
     }
 }
 V3d to_gl(const std::array<float, 3> & p, Front f) { return to_gl(V3d { p[0], p[1], p[2] }, f); }
+std::array<float, 3> floats(const V3d & v) { return { (float) v[0], (float) v[1], (float) v[2] }; }
 std::array<float, 3> from_gl(const V3d & p, Front f) {
     switch (f) {
         case Front::X:      return { (float) p[0], (float) -p[2], (float) p[1] };
@@ -216,10 +217,11 @@ std::vector<uint8_t> glb_bytes(const Gltf & g) {
     return out;
 }
 
-Gltf model_gltf(const LowPoly & m, const Textures & t) {
+Gltf model_gltf(const LowPoly & m, const Textures & t, Front front) {
     const bool color = !t.color.empty(), bumps = !t.normal.empty();
     Gltf g;
     g.doc["asset"] = { {"version", "2.0"}, {"generator", "flito.cpp"} };
+    if (front == Front::Z) g.doc["asset"]["extras"]["forward_axis"] = "+Z";
     g.doc["scene"] = 0;
     g.doc["scenes"][0]["nodes"][0] = 0;
     g.doc["nodes"][0]["mesh"] = 0;
@@ -228,8 +230,8 @@ Gltf model_gltf(const LowPoly & m, const Textures & t) {
     std::vector<std::array<float, 3>> p(n), nrm(n);
     std::array<float, 3> lo { 1e9f, 1e9f, 1e9f }, hi { -1e9f, -1e9f, -1e9f };
     for (size_t i = 0; i < n; i++) {
-        p[i] = { m.position[i][0], m.position[i][2], -m.position[i][1] };
-        nrm[i] = { m.normal[i][0], m.normal[i][2], -m.normal[i][1] };
+        p[i] = floats(to_gl(m.position[i], front));
+        nrm[i] = floats(to_gl(m.normal[i], front));
         for (int a = 0; a < 3; a++) { lo[a] = std::min(lo[a], p[i][a]); hi[a] = std::max(hi[a], p[i][a]); }
     }
     json attributes;
@@ -239,7 +241,7 @@ Gltf model_gltf(const LowPoly & m, const Textures & t) {
     if (color) attributes["TEXCOORD_0"] = add_accessor(g, m.uv.data(), n, "VEC2", 2, FLOAT, VERTICES);
     if (bumps) {
         std::vector<std::array<float, 4>> tan(n);
-        for (size_t i = 0; i < n; i++) tan[i] = { m.tangent[i][0], m.tangent[i][2], -m.tangent[i][1], m.tangent[i][3] };
+        for (size_t i = 0; i < n; i++) { const auto v = floats(to_gl(std::array<float, 3> { m.tangent[i][0], m.tangent[i][1], m.tangent[i][2] }, front)); tan[i] = { v[0], v[1], v[2], m.tangent[i][3] }; }
         attributes["TANGENT"] = add_accessor(g, tan.data(), n, "VEC4", 4, FLOAT, VERTICES);
     }
     const int index = add_accessor(g, m.faces.data(), m.faces.size() * 3, "SCALAR", 1, U32, INDICES);
@@ -267,7 +269,7 @@ Front front_of(const Gltf & g) {
     const json asset = g.doc.value("asset", json::object());
     if (asset.value("generator", "") != "flito.cpp") return Front::Z;
     for (const json & n : part(g.doc, "nodes")) if (n.value("extras", json::object()).value("forward_axis", "") == "-Z") return Front::MinusZ; // game_asset.cpp turned it
-    return Front::X;
+    return asset.value("extras", json::object()).value("forward_axis", "") == "+Z" ? Front::Z : Front::X; // before December 2026
 }
 Front front_named(const std::string & name) {
     if (name == "x") return Front::X;
@@ -309,8 +311,8 @@ Mesh surface(const Gltf & g, Front front) try {
     return r;
 } catch (const json::exception & e) { throw std::runtime_error(std::string("not a usable .glb file: ") + e.what()); }
 
-void add_skeleton(Gltf & g, Front front, const Skeleton & s, const std::vector<std::string> & names, const Skin & skin) {
-    // +y runs along each bone, to its last child.
+void add_skeleton(Gltf & g, Front front, const Skeleton & s, const std::vector<std::string> & names, const Skin & skin, const std::vector<std::array<std::array<float, 3>, 3>> & axes) {
+    // +y runs along each bone, to its last child, if nothing else is asked for.
     const size_t n = s.joints.size();
     std::vector<V3d> where, along(n, { 0, 0, 0.1 });
     std::vector<Quat> turn;
@@ -325,6 +327,11 @@ void add_skeleton(Gltf & g, Front front, const Skeleton & s, const std::vector<s
     for (size_t i = 0; i < n; i++) {
         const size_t p = s.parents[i];
         turn.push_back(from_y(along[i]));
+        if (i < axes.size() && axes[i] != std::array<std::array<float, 3>, 3> {}) {
+            M4 m = identity();
+            for (int c = 0; c < 3; c++) { const V3d v = to_gl(axes[i][c], front); for (int a = 0; a < 3; a++) m[c * 4 + a] = v[a]; }
+            turn[i] = rotation(m);
+        }
         const bool root = p == i;
         const Quat q = root ? turn[i] : times(conj(turn[p]), turn[i]);
         const V3d d = root ? where[i] : rotate(conj(turn[p]), { where[i][0] - where[p][0], where[i][1] - where[p][1], where[i][2] - where[p][2] });
@@ -366,6 +373,46 @@ void add_skeleton(Gltf & g, Front front, const Skeleton & s, const std::vector<s
         }
         nodes[i]["skin"] = k->second;
     }
+}
+
+bool move_vertices(Gltf & g, Front front, const MoveVertex & to) {
+    const std::vector<Node> t = tree(g);
+    const std::vector<int> meshes = mesh_nodes(g, t);
+    std::map<int64_t, int> uses;
+    for (int i : meshes) for (const json & p : g.doc["meshes"][g.doc["nodes"][i]["mesh"].get<int64_t>()]["primitives"]) {
+        if (p.contains("targets")) return false;
+        for (const char * a : { "POSITION", "NORMAL", "TANGENT" }) if (p["attributes"].contains(a)) {
+            const int64_t k = p["attributes"][a].get<int64_t>();
+            if (uses[k]++ || view_of(g, k, a[0] == 'T' ? "VEC4" : "VEC3", a[0] == 'T' ? 4 : 3).component != FLOAT) return false;
+        }
+    }
+    size_t first = 0;
+    for (int i : meshes) {
+        const M4 back = inverse(t[i].world);
+        const Quat turn = rotation(t[i].world);
+        for (const json & p : g.doc["meshes"][g.doc["nodes"][i]["mesh"].get<int64_t>()]["primitives"]) {
+            size_t count = 0;
+            for (const char * a : { "POSITION", "NORMAL", "TANGENT" }) if (p["attributes"].contains(a)) {
+                const bool place = a[0] == 'P';
+                const int64_t k = p["attributes"][a].get<int64_t>();
+                const View v = view_of(g, k, a[0] == 'T' ? "VEC4" : "VEC3", a[0] == 'T' ? 4 : 3);
+                std::array<float, 3> lo { 1e30f, 1e30f, 1e30f }, hi { -1e30f, -1e30f, -1e30f };
+                count = v.count;
+                for (size_t q = 0; q < v.count; q++) {
+                    uint8_t * at = g.bin.data() + (v.data - g.bin.data()) + q * v.stride;
+                    std::array<float, 3> f;
+                    memcpy(f.data(), at, 12);
+                    const V3d d { f[0], f[1], f[2] }, w = to_gl(to(first + q, from_gl(place ? moved(t[i].world, d) : rotate(turn, d), front), !place), front);
+                    f = floats(place ? moved(back, w) : rotate(conj(turn), w));
+                    for (int c = 0; c < 3; c++) { lo[c] = std::min(lo[c], f[c]); hi[c] = std::max(hi[c], f[c]); }
+                    memcpy(at, f.data(), 12);
+                }
+                if (place) { g.doc["accessors"][k]["min"] = lo; g.doc["accessors"][k]["max"] = hi; }
+            }
+            first += count;
+        }
+    }
+    return true;
 }
 
 Skeleton read_skeleton(const Gltf & g, Front front) try { return joints_of(g, front).skeleton; }

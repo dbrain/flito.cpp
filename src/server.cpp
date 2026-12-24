@@ -17,7 +17,8 @@
 // Instead of an image, all that make a model take "prompt": the picture is drawn first and can be had from /v1/jobs/ID/picture.
 //   Requests without a file may be plain JSON. With it go: pose (see posed_prompt in draw.hpp; "any"), picture_seed (seed).
 // Request fields: seed, steps, faces, atlas, texture_mode ("generated" = no photo), normal_map, fill, generate_lods, gpu,
-//   rig (true: a skeleton and skinning weights), rig_seed,
+//   rig (true: a skeleton and skinning weights), rig_seed, skeleton ("mixamo": a body on two legs gets Mixamo's bones and a T-pose,
+//     see humanoid.hpp; "plain": it stays as pictured, with names such as "Left Forearm". Ignored by /v1/image-to-rig, which is always plain),
 //   parts ([{"name": "wing", "motion": "flap", "count": 2}]: what it moves with; motion is spin, swing, flap, bob or none. The
 //     skeleton is chosen for having them, its bones are named after them and metadata.parts says how many were found),
 //   facing ("viewer", "right" or "left": where the front of the thing in the image points; "right" if pose is "vehicle", "left" if "limbless". Its exact direction
@@ -172,7 +173,7 @@ public:
             for (size_t i = 1; i < j->glb.size(); i++) r["lod_result_urls"].push_back(base + "/lod/" + std::to_string(i));
             r["metadata"] = { {"generator", "flito.cpp"}, {"seconds", j->report.seconds}, {"faces", j->report.faces[0]}, {"steps", j->options.steps},
                               {"rigged", j->options.rig}, {"background_removed", j->report.matted} };
-            if (j->options.rig) r["metadata"]["joints"] = j->report.skeleton.joints.size();
+            if (j->options.rig) r["metadata"]["joints"] = j->report.skeleton.joints.size(), r["metadata"]["skeleton"] = { {"names", j->report.humanoid ? "mixamo" : "plain"}, {"added", j->report.added} };
             if (!j->options.parts.empty()) r["metadata"]["parts"] = { {"wanted", j->report.anatomy.wanted}, {"found", j->report.anatomy.found}, {"rig_tries", j->report.rig_tries} };
             if (j->report.peak_gib > 0) r["metadata"]["peak_vram_gib"] = j->report.peak_gib;
             if (!j->report.not_animated.empty()) r["metadata"]["animations_skipped"] = j->report.not_animated;
@@ -421,6 +422,9 @@ JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
     o.limbless = field(r, "limbless", !prompt.empty() && pose == "limbless");
     o.rig = field(r, "rig", false);
     o.rig_seed = field<uint64_t>(r, "rig_seed", o.seed);
+    const std::string skeleton = field<std::string>(r, "skeleton", "mixamo");
+    if (skeleton != "mixamo" && skeleton != "plain") throw BadRequest("skeleton must be mixamo or plain");
+    o.humanoid = skeleton == "mixamo";
     o.motion.seed = o.seed;
     const json moves = field(r, "animations", json::object());
     if (!moves.is_object() || moves.size() > 16) throw BadRequest("animations must be an object of up to 16 prompts by name");
@@ -547,6 +551,7 @@ int main(int argc, char ** argv) try {
         try {
             const JobPtr asked = parse(s, q, kind);
             asked->game_asset = game_asset;
+            if (game_asset) asked->options.as_pictured = true, asked->options.humanoid = false; // the contract has its own names and direction
             if (JobPtr j = s.submit(asked)) return j;
             send(p, 503, { {"error", "queue_full"} });
         } catch (const BadRequest & e) { send(p, 400, { {"error", e.what()} }); }

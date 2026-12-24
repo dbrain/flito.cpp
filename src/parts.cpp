@@ -371,9 +371,40 @@ static void shape_only(const Skeleton & s, Anatomy & a, const std::set<std::stri
     }
 }
 
+// Four legs on a level body say which way it looks: from the hind pair to the front one. Tried along the body if the labels do not show at once.
+static bool level_body(const Skeleton & s, std::vector<std::string> & labels, float & heading) {
+    auto look = [&](const std::vector<std::string> & l, float & to) {
+        int hips = -1, front = -1;
+        for (size_t j = 0; j < l.size(); j++) { if (hips < 0 && l[j] == "Hips") hips = (int) j; if (front < 0 && l[j].find("Arm") != std::string::npos) front = (int) j; }
+        if (hips < 0 || front < 0) return false;
+        while (s.parents[front] != front && (!l[front].compare(0, 5, "Left ") || !l[front].compare(0, 6, "Right "))) front = s.parents[front];
+        const V3 d = s.joints[front] - s.joints[hips];
+        to = std::atan2(d[1], d[0]);
+        return std::hypot(d[0], d[1]) > std::fabs(d[2]);
+    };
+    if (std::any_of(labels.begin(), labels.end(), [](const std::string & l) { return l != "Bone"; })) return look(labels, heading);
+    float x = 0, y = 0, xx = 0, xy = 0, yy = 0, best = -1e30f;
+    for (const V3 & p : s.joints) { x += p[0] / s.joints.size(); y += p[1] / s.joints.size(); }
+    for (const V3 & p : s.joints) { xx += (p[0] - x) * (p[0] - x); xy += (p[0] - x) * (p[1] - y); yy += (p[1] - y) * (p[1] - y); }
+    for (const float way : { 0.0f, (float) M_PI }) {
+        const float w = std::atan2(2 * xy, xx - yy) / 2 + way, c = std::cos(w), k = std::sin(w);
+        Skeleton t = s;
+        for (V3 & p : t.joints) p = { p[0] * c + p[1] * k, p[1] * c - p[0] * k, p[2] };
+        const std::vector<std::string> l = label_joints(t);
+        float head = -1e30f, tail = -1e30f, to = 0;
+        for (size_t j = 0; j < l.size(); j++) { if (l[j] == "Head") head = std::max(head, s.joints[j][2]); if (l[j] == "Tail") tail = std::max(tail, s.joints[j][2]); }
+        if (!look(l, to) || head < -1e29f) continue;
+        const float score = head - std::max(tail, s.joints[0][2]); // the head is held higher than the tail
+        if (score > best) { best = score; labels = l; heading = to; }
+    }
+    return best > -1e29f;
+}
+
 Anatomy study(const Skeleton & s, const std::vector<Part> & parts, const std::vector<V3> & surface, const float * facing) {
     Anatomy a;
     a.labels = label_joints(s);
+    float own_way = 0;
+    const bool level = parts.empty() && !facing && level_body(s, a.labels, own_way);
     a.sheet.assign(s.joints.size(), 0);
     const bool shaped = std::any_of(a.labels.begin(), a.labels.end(), [](const std::string & l) { return l != "Bone"; });
     Body b(s, surface);
@@ -451,7 +482,7 @@ Anatomy study(const Skeleton & s, const std::vector<Part> & parts, const std::ve
     }
 
     // The way it looks: where facing says or else at the camera, unless its limbs fit clearly better along its trunk
-    const float usual = facing ? *facing : 0;
+    const float usual = facing ? *facing : level ? own_way : 0;
     if (!limbless) a.heading = usual;
     Match best;
     if (!wishes.empty() && !limbless) {

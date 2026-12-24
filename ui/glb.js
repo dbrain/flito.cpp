@@ -37,8 +37,8 @@ export function describe(buffer) {
   return {
     joints: new Set(skins.flatMap(s => s.joints)).size,
     clips: (doc.animations ?? []).map((a, i) => a.name || 'Clip ' + (i + 1)),
-    front: doc.asset?.generator !== 'flito.cpp' ? 'z' : nodes.some(n => n.extras?.forward_axis === '-Z') ? '-z' : 'x',
-    // Only a skeleton that flito added can be taken off again: it never changes the mesh.
+    front: doc.asset?.generator !== 'flito.cpp' ? 'z' : nodes.some(n => n.extras?.forward_axis === '-Z') ? '-z' : doc.asset.extras?.forward_axis === '+Z' ? 'z' : 'x',
+    // Only a skeleton that flito added can be taken off again. A person stays in the T-pose it brought.
     removable: skins.length > 0 && skins.every(s => nodes[s.skeleton]?.extras?.rig_naming_contract),
   };
 }

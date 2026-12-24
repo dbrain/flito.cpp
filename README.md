@@ -73,6 +73,18 @@ Every step also runs alone: `/v1/draw`, `/v1/matte`, `/v1/generate` with `"textu
 any .glb, also one that was not made here. The API is described at the top of `src/server.cpp`. Characters get empty nodes `Grip Right` and
 `Grip Left`, things made with `"held": true` get `Grip`: laying one over the other puts the thing into the hand (`src/grip.hpp`).
 
+## Skeletons
+
+What stands on two legs with two arms gets Mixamo's skeleton: its bone names (`mixamorig:Hips` ...), its axes, no main bone missing, in a T-pose with
+palms down, feet on the ground and looking along +z, as glTF asks. Mixamo's own walk and run clips play on it by bone name alone. Checked with
+the clips of three.js's two sample characters. By its source, Godot's bone mapper finds these names. No engine was tried itself; Unreal's automatic
+retargeting may want a ready-made Mixamo IK rig.
+
+- A lopsided skeleton is made again with other seeds, up to four times. A robe that hides the legs gets some.
+- Arms that touch the body in the picture have grown together with it. They stay down, as in an A-pose, since lifting them would tear the skin.
+- Everything else has plain names such as `Tail 2`: animals, birds, dinosaurs, and very wide gowns, where no arms are found. Crossed arms rarely work.
+- `"skeleton": "plain"` leaves the pose and names alone. `metadata.skeleton` of a job says which it was and which bones were added.
+
 What it does well and not so well:
 
 - Animations are good for people and four-legged animals. Birds and fish hardly move. Snakes and worms get computed clips.
@@ -141,6 +153,7 @@ Notes:
 - `facing.cpp` finds which way a vehicle points: a request's `"facing"` says roughly (`"right"` for one drawn from the side), the shape's mirror symmetry
   says exactly. Without it the side that the image shows counts as the front.
 - `gltf.cpp` writes our models and adds skeletons and clips to any .glb. `game_asset.cpp` makes models a game can use as they are, for `/v1/image-to-rig`.
+- `humanoid.cpp` turns a two-legged body into Mixamo's skeleton and T-pose.
 - `parts.cpp` works out which chain of bones is which: from the request's `parts` ("wing", flap, 2) where the skeleton has them, else
   from its shape. It names the bones, gives UniMate its labels, says which way the model looks and how each part moves. A skeleton
   without all that was asked for is made again, up to six times at 0.3 s each, and the best is kept. Try it on a rigged file
