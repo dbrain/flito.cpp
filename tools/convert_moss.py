@@ -3,9 +3,9 @@
 
   convert_moss.py MOSS.gguf QWEN3.5-9B.gguf VAE.safetensors TOKENIZER.json STEPS OUT.gguf
 
-MOSS.gguf: stable-diffusion.cpp's quantization of merge_moss_lora.py's result. STEPS: 2 or 4, whichever LoRA went in.
+MOSS.gguf: what flito-quantize makes of merge_moss_lora.py's result. STEPS: 2 or 4, whichever LoRA went in.
 Quantized matrices are copied as they are: Q3_K, Q4_K, Q5_K, Q6_K, Q8_0 and IQ4_XS are what src/quants.cuh
-can read. The two blocks that refine the text, which stable-diffusion.cpp leaves in F16, become Q8_0.
+can read. The two blocks that refine the text, which flito-quantize leaves in F16, become Q8_0.
 """
 import json, re, sys
 import numpy as np
@@ -20,6 +20,8 @@ def tensors_of(path):
     info, start = gguf_layout(path)
     data = np.memmap(path, np.uint8, "r")
     for name, shape, kind, _, offset in info:
+        while len(shape) > 1 and shape[0] == 1: # ggml writes four dimensions
+            shape = shape[1:]
         assert kind in BYTES, f"{name}: type {kind} is not supported"
         size, n = BYTES[kind]
         raw = data[start + offset:start + offset + int(np.prod(shape)) // size * n]

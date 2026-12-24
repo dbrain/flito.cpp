@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
-# Build and run inside flito-dev:builder (the host has no cuBLAS). Always on the RTX 3060.
+# Build and run inside flito-dev:builder, so that the host needs only Docker and the NVIDIA Container Toolkit.
+# FLITO_GPU picks the card, by number or UUID from nvidia-smi -L; FLITO_HANDOFF a folder to see as /handoff.
 #   ./dev.sh image            build the image
 #   ./dev.sh build            configure + build into ./build
 #   ./dev.sh run CMD ...      run a command in the image with the GPU, e.g. ./dev.sh run build/flito-mesh --help
 set -euo pipefail
 cd "$(dirname "$0")"
 IMG=flito-dev:builder
-HANDOFF="${FLITO_HANDOFF:-/home/dbrain/handoffs/docker/flito}"
 run() {
-  local gpu
-  gpu="$(nvidia-smi --query-gpu=name,uuid --format=csv,noheader | awk -F', ' '$1 ~ /RTX 3060$/ && !n++ {print $2}')"
-  [ -n "$gpu" ] || { echo "no RTX 3060 found" >&2; exit 1; }
-  docker run --rm --pid=host --gpus "device=$gpu" -e CUDA_VISIBLE_DEVICES="$gpu" --user "$(id -u):$(id -g)" \
-    -v "$PWD:$PWD" -v "$HANDOFF:/handoff:ro" -v "$PWD/build/.ccache:/ccache" -w "$PWD" "$IMG" "$@"
+  docker run --rm --pid=host --gpus "device=${FLITO_GPU:-0}" --user "$(id -u):$(id -g)" \
+    -v "$PWD:$PWD" ${FLITO_HANDOFF:+-v "$FLITO_HANDOFF:/handoff:ro"} -v "$PWD/build/.ccache:/ccache" -w "$PWD" "$IMG" "$@"
 }
 case "${1:-}" in
   image) docker build -t "$IMG" -f docker/Dockerfile.dev docker ;;

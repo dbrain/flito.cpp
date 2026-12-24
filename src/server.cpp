@@ -506,6 +506,14 @@ int main(int argc, char ** argv) try {
         const std::string a = argv[i];
         auto next = [&] { if (++i >= argc) throw std::runtime_error(a + " needs a value"); return std::string(argv[i]); };
         if (a == "--model") s.model = next();
+        else if (a == "--models") {
+            const std::string dir = next() + "/";
+            auto there = [&](const char * f) { return std::ifstream(dir + f) ? dir + f : std::string(); };
+            s.model = there("flito-4step-f16.gguf"); s.rig = there("rig-f16.gguf"); s.motion = there("motion-f16.gguf"); s.draw = there("moss-2step-q4.gguf");
+            for (const char * f : { "ben3-f16.gguf", "rmbg-f16.gguf" }) if (const std::string m = there(f); !m.empty()) s.mattes.push_back({ matte_name(Weights(m)), m });
+            if (s.rig.empty()) s.motion.clear();
+            if (s.model.empty()) throw std::runtime_error("no flito-4step-f16.gguf in " + dir + ": tools/get_models.py fetches the models");
+        }
         else if (a == "--matte") { const std::string f = next(); s.mattes.push_back({ matte_name(Weights(f)), f }); }
         else if (a == "--rig") s.rig = next();
         else if (a == "--motion") s.motion = next();
@@ -519,7 +527,7 @@ int main(int argc, char ** argv) try {
         else if (a == "--min-free") s.min_free_gib = std::stod(next());
         else if (a == "--wait-for-gpu") s.wait_for_gpu = std::stoi(next());
         else if (a == "--preload") preload = true;
-        else throw std::runtime_error("unknown option " + a + "\nusage: flito-server --model X.gguf [--matte MATTE.gguf]... [--rig RIG.gguf] [--motion MOTION.gguf] [--draw MOSS.gguf]\n  [--host 127.0.0.1] [--port 8098] [--ui DIR] [--steps 4] [--preload]\n"
+        else throw std::runtime_error("unknown option " + a + "\nusage: flito-server --models DIR | --model X.gguf [--matte MATTE.gguf]... [--rig RIG.gguf] [--motion MOTION.gguf] [--draw MOSS.gguf]\n  [--host 127.0.0.1] [--port 8098] [--ui DIR] [--steps 4] [--preload]\n"
             "  [--gpu-idle 30] [--ram-idle 900] (seconds, 0 = never) [--min-free 1.0] (GiB) [--wait-for-gpu 60] (seconds)");
     }
     if (s.model.empty()) throw std::runtime_error("--model is required");

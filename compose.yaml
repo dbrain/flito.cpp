@@ -1,0 +1,23 @@
+# docker compose run --rm get-models     downloads and converts the weights into ./models, once
+# docker compose up -d                   http://localhost:8098
+services:
+  flito:
+    image: flito:latest
+    build: { context: ., dockerfile: docker/Dockerfile }
+    restart: unless-stopped
+    ports: ["${FLITO_PORT:-8098}:8098"]   # no login: keep it on a network you trust
+    volumes:
+      - ./models:/models:ro
+      - cache:/cache
+    ulimits: { memlock: -1 }
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, device_ids: ["${FLITO_GPU:-0}"], capabilities: [gpu] }]   # number or UUID from nvidia-smi -L
+  get-models:
+    image: flito:latest
+    profiles: [setup]
+    entrypoint: ["get-models", "--dir", "/models"]
+    volumes: ["./models:/models"]
+volumes:
+  cache:
