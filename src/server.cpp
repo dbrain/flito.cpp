@@ -14,7 +14,8 @@
 //   POST /v1/load, /v1/unload        weights in RAM and the GPU, now
 //   GET  /v1/gpu/status              {"loaded", "gpu", "busy", "keeping", "kept_mib"}, for a scheduler that shares the card
 //   POST /v1/gpu/trim                gives up weights kept by --keep: {"keep": "none", "text" or "draw"} or {"free_mib": N}, and does
-//                                    without them for "seconds" (30). A job goes on, streaming. Answers once the memory is free
+//                                    without them for "seconds" (30). A job goes on, streaming. Answers once the memory is free.
+//                                    {"keep_mib": N}: keeps at most that much for "seconds"; a later one replaces it, so it can also lift it
 //   POST /unload                     gives the GPU back but keeps the weights in RAM; a running job is finished first
 // Instead of an image, all that make a model take "prompt": the picture is drawn first and can be had from /v1/jobs/ID/picture.
 //   Requests without a file may be plain JSON. With it go: pose (see posed_prompt in draw.hpp; "any"), picture_seed (seed).
@@ -647,7 +648,8 @@ int main(int argc, char ** argv) try {
         try {
             const json r = q.body.empty() ? json::object() : json::parse(q.body);
             const int seconds = field<int>(r, "seconds", 30);
-            if (r.contains("free_mib")) keep::make_room(field<double>(r, "free_mib", 0) / 1024, seconds);
+            if (r.contains("keep_mib")) keep::limit((size_t) std::max(0, field<int>(r, "keep_mib", 0)) << 20, seconds);
+            else if (r.contains("free_mib")) keep::make_room(field<double>(r, "free_mib", 0) / 1024, seconds);
             else {
                 const std::string to = field<std::string>(r, "keep", "none");
                 if (to != "none" && to != "text" && to != "draw") throw BadRequest("keep must be none, text or draw");

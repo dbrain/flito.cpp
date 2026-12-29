@@ -40,6 +40,9 @@ struct State {
     std::function<double()> free_gib;
     std::vector<std::shared_ptr<Held>> held;
     Clock::time_point without[ALL + 1] {}; // until when a stage is done without
+    size_t limit = 0;                      // of all that is held, until then
+    Clock::time_point limited {};
+    size_t bytes() const { size_t n = 0; for (auto & h : held) n += h->data.n; return n; }
 };
 State & state() { static State * s = new State; return *s; } // never destroyed: CUDA may be gone before it
 
@@ -52,14 +55,22 @@ bool  is_drawing(const Weights & file) { return file.has("moss"); }
 Stage stage_of(const Weights & file, const std::string & component) { return !is_drawing(file) ? ALL : component == "text" ? TEXT : DRAW; }
 bool  may_stay(const State & s, Stage stage) { return stage <= s.most && Clock::now() >= s.without[stage]; }
 
-// The last stage's largest network that nobody computes with now
-bool give_up_one(State & s, Stage after) {
+// The last stage's largest network
+auto least_worth(State & s, Stage after, bool idle) {
     auto worst = s.held.end();
     for (auto i = s.held.begin(); i != s.held.end(); ++i)
-        if ((*i)->stage > after && i->use_count() == 1 && (worst == s.held.end() || (*i)->stage > (*worst)->stage || ((*i)->stage == (*worst)->stage && (*i)->data.n > (*worst)->data.n))) worst = i;
-    if (worst == s.held.end()) return false;
-    s.held.erase(worst);
+        if ((*i)->stage > after && (!idle || i->use_count() == 1) && (worst == s.held.end() || (*i)->stage > (*worst)->stage || ((*i)->stage == (*worst)->stage && (*i)->data.n > (*worst)->data.n))) worst = i;
+    return worst;
+}
+bool give_up_one(State & s, Stage after) { // if nobody computes with it now
+    const auto i = least_worth(s, after, true);
+    if (i == s.held.end()) return false;
+    s.held.erase(i);
     return true;
+}
+using Going = std::vector<std::shared_ptr<std::atomic<bool>>>;
+void wait_for(const Going & going) { // a network that computes with them finishes first
+    for (auto & g : going) while (!*g) std::this_thread::sleep_for(std::chrono::milliseconds(2));
 }
 
 } // namespace
@@ -89,7 +100,7 @@ void load(const Weights & file) {
 }
 void release(Stage most, int seconds) {
     State & s = state();
-    std::vector<std::shared_ptr<std::atomic<bool>>> going;
+    Going going;
     {
         std::lock_guard<std::mutex> l(s.m);
         for (int i = most + 1; i <= ALL; i++) s.without[i] = std::max(s.without[i], Clock::now() + std::chrono::seconds(seconds));
@@ -97,7 +108,22 @@ void release(Stage most, int seconds) {
             if ((*i)->stage > most) { going.push_back((*i)->gone); i = s.held.erase(i); } else ++i;
         }
     }
-    for (auto & g : going) while (!*g) std::this_thread::sleep_for(std::chrono::milliseconds(2)); // a network that computes with them finishes first
+    wait_for(going);
+}
+void limit(size_t bytes, int seconds) {
+    State & s = state();
+    Going going;
+    {
+        std::lock_guard<std::mutex> l(s.m);
+        s.limit = bytes;
+        s.limited = Clock::now() + std::chrono::seconds(seconds);
+        while (s.bytes() > bytes) {
+            const auto i = least_worth(s, NONE, false);
+            going.push_back((*i)->gone);
+            s.held.erase(i);
+        }
+    }
+    wait_for(going);
 }
 void make_room() {
     State & s = state();
@@ -113,9 +139,7 @@ void make_room(double gib, int seconds) {
 size_t bytes() {
     State & s = state();
     std::lock_guard<std::mutex> l(s.m);
-    size_t n = 0;
-    for (auto & h : s.held) n += h->data.n;
-    return n;
+    return s.bytes();
 }
 Stage stage() {
     State & s = state();
@@ -135,6 +159,7 @@ static std::shared_ptr<Held> acquire(const Weights & file, const std::string & c
     const Stage stage = stage_of(file, component);
     if (!may_stay(s, stage)) return nullptr;
     const double needed = bytes / 1073741824.0 + s.spare;
+    while (Clock::now() < s.limited && s.bytes() + bytes > s.limit) if (!give_up_one(s, stage)) return nullptr;
     while (s.free_gib() < needed) if (!give_up_one(s, stage)) return nullptr;
     auto h = std::make_shared<Held>();
     h->file = &file; h->component = component; h->stage = stage;

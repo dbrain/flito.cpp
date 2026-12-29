@@ -107,7 +107,8 @@ and a 4-bit text encoder:
 | `all` | 10.9 GiB | 2.6 s | 7.9 s |
 
 What doesn't fit, with `--spare` GiB (1.5) left free, is streamed. When others take that room, flito gives weights up again between jobs, the last stage first. That
-takes it up to a second or so: a scheduler had better ask first, with `POST /v1/gpu/trim` and `{"keep": "none"}`, `"text"` or `"draw"`, or `{"free_mib": 6000}`.
+takes it up to a second or so: a scheduler had better ask first, with `POST /v1/gpu/trim` and `{"keep": "none"}`, `"text"` or `"draw"`, or `{"free_mib": 6000}`, or set a
+limit for a while with `{"keep_mib": 4500, "seconds": 600}`.
 `--gpu-idle` still ends it all.
 
 The `cache` volume keeps the kernels that CUDA's libraries compile for an RTX 50 on first use. Without it, that costs about 14 seconds per new container.

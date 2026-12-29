@@ -18,6 +18,7 @@ namespace keep {
     void   configure(Stage most, double spare, std::function<double()> free_gib);
     void   load(const Weights & file);           // uploads what may stay before it is needed
     void   release(Stage most, int seconds = 0); // gives up the stages after 'most' and does without them for some seconds. Any thread; returns once the memory is free
+    void   limit(size_t bytes, int seconds);     // the same down to that size, and stays within it for some seconds. A later call replaces it
     void   make_room(double gib, int seconds);   // release(), one stage after another until that much is free
     void   make_room();                          // gives up one network after another until 'spare' is free. Only between jobs
     size_t bytes();
