@@ -13,7 +13,7 @@ static const char * USAGE =
     "       flito --rig RIG.gguf --glb model.glb --out rigged.glb                only a skeleton, for any model\n"
     "       flito --motion MOTION.gguf --glb rigged.glb --animate NAME=PROMPT --out moving.glb\n"
     "  [--steps 4] [--seed 42] [--cut-again] (matting even if the image has transparency) [--cutout cut.png] (also saves what matting made)\n"
-    "  [--faces 21000] [--atlas 2048] [--no-photo] [--no-normal-map] [--hollow] [--full-mesh all_faces.glb] [--repeat N]\n"
+    "  [--faces 21000] [--atlas 2048] [--no-photo] [--no-normal-map] [--hollow] [--full-mesh all_faces.glb] [--repeat N] [--keep all] (weights stay on the GPU in between)\n"
     "  [--pose any|person|animal|limbless|object|vehicle|building|none] (how --prompt is drawn) [--picture drawn.png] (also saves the drawing)\n"
     "  [--front x|z|-x|-z] (where the model of --glb looks; known if flito made it, else z)";
 
@@ -22,6 +22,7 @@ int main(int argc, char ** argv) try {
     std::string model, matte, rig, motion, image, glb, front, out, cutout, draw, prompt, pose = "any", picture;
     PipelineOptions o;
     int repeat = 1;
+    keep::Stage kept = keep::NONE;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         auto next = [&] { if (++i >= argc) throw std::runtime_error(a + " needs a value"); return std::string(argv[i]); };
@@ -51,6 +52,7 @@ int main(int argc, char ** argv) try {
         else if (a == "--plain-skeleton") o.humanoid = false;
         else if (a == "--full-mesh") o.untextured = next();
         else if (a == "--repeat") repeat = std::stoi(next());
+        else if (a == "--keep") kept = next() == "all" ? keep::ALL : keep::NONE;
         else throw std::runtime_error("unknown option " + a + "\n" + USAGE);
     }
     if (prompt.empty() != draw.empty() || (!prompt.empty() && !(image + glb).empty())) throw std::runtime_error(USAGE);
@@ -61,6 +63,7 @@ int main(int argc, char ** argv) try {
     if (o.texture.atlas < 256 || o.texture.atlas > 4096) throw std::runtime_error("--atlas must be 256 to 4096");
     if (!glb.empty() && !motion.empty() && o.animations.empty()) throw std::runtime_error("--motion with --glb needs --animate");
     VramMeter meter;
+    keep::configure(kept, 0.6, [&] { return meter.free_gib(); });
     if (meter.free_gib() < 1.0) throw std::runtime_error("less than 1 GiB of VRAM free");
     std::vector<std::unique_ptr<Weights>> files;
     auto open = [&](const std::string & path) -> const Weights * {

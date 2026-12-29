@@ -12,7 +12,9 @@
 //   POST /v1/rig                     multipart: "request" (JSON, optional) + "model", or a .glb as the body -> that model with a skeleton
 //   POST /v1/animate                 same input, "animations" required -> that model with those clips; gets a skeleton first if it has none
 //   POST /v1/load, /v1/unload        weights in RAM and the GPU, now
-//   GET  /v1/gpu/status              {"loaded", "gpu", "busy"}, for a scheduler that shares the card
+//   GET  /v1/gpu/status              {"loaded", "gpu", "busy", "keeping", "kept_mib"}, for a scheduler that shares the card
+//   POST /v1/gpu/trim                gives up weights kept by --keep: {"keep": "none", "text" or "draw"} or {"free_mib": N}, and does
+//                                    without them for "seconds" (30). A job goes on, streaming. Answers once the memory is free
 //   POST /unload                     gives the GPU back but keeps the weights in RAM; a running job is finished first
 // Instead of an image, all that make a model take "prompt": the picture is drawn first and can be had from /v1/jobs/ID/picture.
 //   Requests without a file may be plain JSON. With it go: pose (see posed_prompt in draw.hpp; "any"), picture_seed (seed).
@@ -106,12 +108,13 @@ class Service {
 public:
     std::string model, rig, motion, draw, gpu;
     std::vector<std::pair<std::string, std::string>> mattes; // name, file
-    double min_free_gib = 1.0;
+    double min_free_gib = 1.0, spare_gib = 1.5;
+    keep::Stage keeping = keep::NONE;
     int gpu_idle = 30, ram_idle = 900, wait_for_gpu = 60, steps = 4;
     static constexpr size_t QUEUE = 16, KEEP = 32; // finished jobs stay fetchable until this many newer ones
 
     std::vector<std::string> matte_names() const { std::vector<std::string> n; for (auto & m : mattes) n.push_back(m.first); n.push_back("drawing"); return n; }
-    void start() { worker_ = std::thread([this] { work(); }); }
+    void start() { keep::configure(keeping, spare_gib, [this] { return meter_.free_gib(); }); worker_ = std::thread([this] { work(); }); }
     void stop() {
         { std::lock_guard<std::mutex> l(m_); stop_ = true; }
         wake_.notify_all();
@@ -152,7 +155,7 @@ public:
 
     json gpu_status() {
         std::lock_guard<std::mutex> l(m_);
-        return { {"loaded", on_gpu_}, {"gpu", gpu}, {"busy", busy_ || !queue_.empty()} };
+        return { {"loaded", on_gpu_}, {"gpu", gpu}, {"busy", busy_ || !queue_.empty()}, {"keeping", keep::name(keep::stage())}, {"kept_mib", keep::bytes() >> 20} };
     }
     json describe(const JobPtr & j) {
         std::lock_guard<std::mutex> l(m_);
@@ -228,8 +231,11 @@ private:
         if (!rig.empty()) use(rig_file_, rig);
         if (!motion.empty()) use(motion_file_, motion);
         if (!draw.empty()) use(draw_file_, draw);
+        if (draw_file_) keep::load(*draw_file_); // the stages that stay longest first
+        for (Weights * w : all()) keep::load(*w);
     }
     void release_gpu() { // the CUDA context too
+        keep::release(keep::NONE);
         for (Weights * w : all()) w->unpin();
         if (!on_gpu_) return;
         CUDA_CHECK(cudaDeviceReset());
@@ -252,6 +258,7 @@ private:
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
         set(j, "running");
+        keep::make_room();
         const bool moving = !j->options.animations.empty();
         PipelineReport r;
         json manifest;
@@ -324,6 +331,7 @@ private:
                     const auto idle = Clock::now() - last;
                     if (ram_idle > 0 && idle > std::chrono::seconds(ram_idle)) release_ram();
                     else if (gpu_idle > 0 && idle > std::chrono::seconds(gpu_idle)) release_gpu();
+                    else keep::make_room();
                 }
                 finish(ticket, j, "");
             } catch (const std::exception & e) {
@@ -530,8 +538,10 @@ int main(int argc, char ** argv) try {
         else if (a == "--min-free") s.min_free_gib = std::stod(next());
         else if (a == "--wait-for-gpu") s.wait_for_gpu = std::stoi(next());
         else if (a == "--preload") preload = true;
+        else if (a == "--keep") s.keeping = keep::parse(next());
+        else if (a == "--spare") s.spare_gib = std::stod(next());
         else throw std::runtime_error("unknown option " + a + "\nusage: flito-server --models DIR | --model X.gguf [--matte MATTE.gguf]... [--rig RIG.gguf] [--motion MOTION.gguf] [--draw MOSS.gguf]\n  [--host 127.0.0.1] [--port 8098] [--ui DIR] [--steps 4] [--preload]\n"
-            "  [--gpu-idle 30] [--ram-idle 900] (seconds, 0 = never) [--min-free 1.0] (GiB) [--wait-for-gpu 60] (seconds)");
+            "  [--gpu-idle 30] [--ram-idle 900] (seconds, 0 = never) [--min-free 1.0] (GiB) [--wait-for-gpu 60] (seconds)\n  [--keep none|text|draw|all] (weights that stay on the GPU between jobs) [--spare 1.5] (GiB they must leave free)");
     }
     if (s.model.empty()) throw std::runtime_error("--model is required");
     for (const std::string & f : { s.model, s.rig, s.motion, s.draw }) if (!f.empty() && !std::ifstream(f)) throw std::runtime_error("cannot read " + f);
@@ -633,6 +643,20 @@ int main(int argc, char ** argv) try {
             if (e.empty()) send(p, 200, s.health()); else send(p, 500, { {"error", e} });
         });
     http.Get("/v1/gpu/status", [&](const httplib::Request &, httplib::Response & p) { send(p, 200, s.gpu_status()); });
+    http.Post("/v1/gpu/trim", [&](const httplib::Request & q, httplib::Response & p) {
+        try {
+            const json r = q.body.empty() ? json::object() : json::parse(q.body);
+            const int seconds = field<int>(r, "seconds", 30);
+            if (r.contains("free_mib")) keep::make_room(field<double>(r, "free_mib", 0) / 1024, seconds);
+            else {
+                const std::string to = field<std::string>(r, "keep", "none");
+                if (to != "none" && to != "text" && to != "draw") throw BadRequest("keep must be none, text or draw");
+                keep::release(keep::parse(to), seconds);
+            }
+            send(p, 200, s.gpu_status());
+        } catch (const BadRequest & e) { send(p, 400, { {"error", e.what()} }); }
+        catch (const json::exception &) { send(p, 400, { {"error", "not a JSON object"} }); }
+    });
     http.Post("/unload", [&](const httplib::Request &, httplib::Response & p) {
         const std::string e = s.control(Service::Want::FreeGpu);
         if (e.empty()) send(p, 200, s.gpu_status()); else send(p, 500, { {"error", e} });

@@ -29,6 +29,7 @@ public:
     ~Weights();
     std::unique_ptr<Component> load(const std::string & prefix, ggml_backend_t backend) const;
     std::unordered_map<std::string, ggml_tensor *> tensors(const std::string & prefix) const; // in host memory
+    bool has(const std::string & prefix) const; // any tensors called prefix.something?
     void unpin();
     // Reorders weights in place the way the CUDA code reads them fastest, if the converter has not done it already. Call it
     // before anything uses them.

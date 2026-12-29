@@ -10,6 +10,7 @@ int main(int argc, char ** argv) try {
     DrawOptions o;
     int repeat = 1;
     bool show = false;
+    keep::Stage kept = keep::NONE;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         auto next = [&] { if (++i >= argc) throw std::runtime_error(a + " needs a value"); return std::string(argv[i]); };
@@ -21,10 +22,12 @@ int main(int argc, char ** argv) try {
         else if (a == "--blocks") o.blocks = std::stoi(next());
         else if (a == "--repeat") repeat = std::stoi(next());
         else if (a == "--tokens") show = true;
+        else if (a == "--keep") kept = keep::parse(next());
         else throw std::runtime_error("unknown option " + a);
     }
-    if (model.empty() || prompts.empty() || out.empty()) throw std::runtime_error("usage: flito-draw --draw MOSS.gguf --prompt TEXT [--prompt TEXT]... --out picture.png (a folder for several prompts) [--side 768] [--seed 42] [--blocks 0] [--repeat 1] [--tokens]");
+    if (model.empty() || prompts.empty() || out.empty()) throw std::runtime_error("usage: flito-draw --draw MOSS.gguf --prompt TEXT [--prompt TEXT]... --out picture.png (a folder for several prompts) [--side 768] [--seed 42] [--blocks 0] [--repeat 1] [--keep none|text|draw] [--tokens]");
     VramMeter meter;
+    keep::configure(kept, 0.6, [&] { return meter.free_gib(); });
     std::unique_ptr<Weights> file;
     { Stage s(meter, "load"); file = std::make_unique<Weights>(model); file->pin(); }
     if (show) { for (int t : prompt_tokens(Tokenizer(*file), prompts[0])) printf("%d ", t); printf("\n"); }

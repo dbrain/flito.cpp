@@ -3,8 +3,27 @@
 #pragma once
 #include "gpu.hpp"
 #include "weights.hpp"
+#include <functional>
 #include <initializer_list>
+#include <memory>
 #include <vector>
+
+// Weights that stay on the GPU between jobs, as long as nobody else needs the room. What does not stay is streamed, with the
+// same results. They are given up from the last stage to the first, which saves the most time for its size.
+namespace keep {
+    enum Stage { NONE, TEXT, DRAW, ALL }; // the drawing model's text encoder; and the rest of that model; and all other networks
+    Stage        parse(const std::string & name);
+    const char * name(Stage s);
+    // most: the last stage that may stay. spare: GiB that must remain free on the card, which is what free_gib tells.
+    void   configure(Stage most, double spare, std::function<double()> free_gib);
+    void   load(const Weights & file);           // uploads what may stay before it is needed
+    void   release(Stage most, int seconds = 0); // gives up the stages after 'most' and does without them for some seconds. Any thread; returns once the memory is free
+    void   make_room(double gib, int seconds);   // release(), one stage after another until that much is free
+    void   make_room();                          // gives up one network after another until 'spare' is free. Only between jobs
+    size_t bytes();
+    Stage  stage();                              // the last one of which something is there
+    struct Held;
+}
 
 class GpuWeights {
 public:
@@ -31,6 +50,7 @@ private:
     struct Slot { DeviceArray<char, false> data; cudaEvent_t uploaded = nullptr, done = nullptr; int block = -1; };
     struct Range { const char * begin = nullptr; const char * end = nullptr; };
     void upload(int use);
+    void wait(cudaEvent_t e) { CUDA_CHECK(cudaStreamWaitEvent(compute_, e, 0)); }
 
     const Weights & file_;
     std::string prefix_, block_name_;
@@ -39,6 +59,7 @@ private:
     std::unordered_map<std::string, size_t> resident_at_;
     DeviceArray<char, false> resident_;
     std::vector<Slot> slots_;
+    std::shared_ptr<keep::Held> held_;        // instead of the two above, if everything stays on the GPU
     cudaStream_t compute_ = nullptr, copy_ = nullptr;
     int uses_ = 0, used_ = 0;                 // blocks to run in total, blocks run so far
 };

@@ -94,7 +94,21 @@ What it does well and not so well:
 Server options (`command:` in `compose.yaml`): `--models DIR` takes what `get-models` made, or name files one by one with `--model`, `--matte`,
 `--rig`, `--motion` and `--draw`. The GPU is given back after `--gpu-idle` seconds (30) and the RAM after `--ram-idle` (900); 0 means never.
 `--preload` loads everything at start, `--min-free` is how many GiB of VRAM must be free to begin (1.0). For a scheduler that shares the card:
-`/v1/gpu/status` and `/unload`.
+`/v1/gpu/status`, `/v1/gpu/trim` and `/unload`.
+
+With VRAM to spare, `--keep` leaves weights on the GPU between jobs instead of streaming them each time. The results are the same. On an RTX 3060, with long prompts
+and a 4-bit text encoder:
+
+| `--keep` | Highest VRAM use | Text to picture | Picture, cut-out, rigged model, two animations |
+|---|---|---|---|
+| `none` (default) | 0.7 GiB | 4.0 s | 9.8 s |
+| `text`: what reads the prompt | 4.7 GiB | 2.8 s | 8.7 s |
+| `draw`: all of the drawing model | 7.5 GiB | 2.5 s | 8.5 s |
+| `all` | 10.9 GiB | 2.6 s | 7.9 s |
+
+What doesn't fit, with `--spare` GiB (1.5) left free, is streamed. When others take that room, flito gives weights up again between jobs, the last stage first. That
+takes it up to a second or so: a scheduler had better ask first, with `POST /v1/gpu/trim` and `{"keep": "none"}`, `"text"` or `"draw"`, or `{"free_mib": 6000}`.
+`--gpu-idle` still ends it all.
 
 The `cache` volume keeps the kernels that CUDA's libraries compile for an RTX 50 on first use. Without it, that costs about 14 seconds per new container.
 

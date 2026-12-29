@@ -80,6 +80,10 @@ void Weights::arrange(bool generator) {
     });
     for (std::thread & t : threads) t.join();
 }
+bool Weights::has(const std::string & prefix) const {
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx_); t; t = ggml_get_next_tensor(ctx_, t)) if (std::string(t->name).rfind(prefix + ".", 0) == 0) return true;
+    return false;
+}
 std::unordered_map<std::string, ggml_tensor *> Weights::tensors(const std::string & prefix) const {
     const std::string start = prefix + ".";
     std::unordered_map<std::string, ggml_tensor *> m;
