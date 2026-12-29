@@ -51,7 +51,7 @@ def ben3(w, path):
         x = w[name + ".weight"]
         layer(to, name, x.transpose(2, 3, 1, 0).reshape(-1, len(x)))
 
-    layer("vit.patch", "embeddings.patch_embeddings.projection", w["embeddings.patch_embeddings.projection.weight"].reshape(768, 768))
+    conv("vit.patch", "embeddings.patch_embeddings.projection")
     put("vit.extra", np.concatenate([w[f"embeddings.{n}"].reshape(-1, 768) for n in ("cls_token", "register_tokens")]).reshape(-1))
     for b in range(11): # the head does not read what the last block makes
         a, p = f"vit.blocks.{b}", f"encoder.layer.{b}"

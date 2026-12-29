@@ -43,10 +43,10 @@ MODELS = {
         (UNIMATE, "unimate_uniml3d_f60_v3/checkpoints/checkpoint_step_150000.pt", "f991ddd87262c251f4681d18297a6163ab4f139daa28c86d5ef0a66771df7bc6", "unimate/checkpoints/checkpoint_step_150000.pt"),
         (T5, "model.safetensors", "1dfb70afdcedceb9f9fae2f9b68e004ad934361fb35b9b2bd50b45ea90790fc8", "t5/model.safetensors"),
         (T5, "spiece.model", "d60acb128cf7b7f2536e8f38a5b18a05535c9e14c7a355904270e15b0945ea86", "t5/spiece.model")]),
-    "draw": ("moss-2step-q4.gguf", 16, "MOSS-Image, its 2-step LoRA, Qwen3.5-9B, FLUX.2 decoder: Apache 2.0", [
+    "draw": ("moss-2step-q4-text-q4.gguf", 17, "MOSS-Image, its 2-step LoRA, Qwen3.5-9B, FLUX.2 decoder: Apache 2.0", [
         (("unsloth/MOSS-Image-SFT-GGUF", "40d3b35cea314e6069cd09bd5ac9a4005760b3b1"), "MOSS-Image-SFT-BF16.gguf", "3cf74542dcce0d22c6db2fc560bef21699bc2a9d0e19cea41f13592fd4ee7712", "moss.gguf"),
         (("lvladikov/MOSS-SFT-Distill-2step-LoRA", "124caac0696d6fa5ef0ce648bb349ba2dbb8e6c8"), "moss_sft_2step_rank_64_lora_comfyui.safetensors", "2773c509dcb906cbb58849efcce43806b5e746142298677503536586ff771664", "lora.safetensors"),
-        (("unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5"), "Qwen3.5-9B-Q3_K_M.gguf", "8fed90306e4f019e2bf35f3766470b7bc59ea1a9dae00f5ceb20b43cb5514393", "qwen.gguf"),
+        (("unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5"), "Qwen3.5-9B-Q4_K_M.gguf", "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8", "qwen.gguf"),
         (FP8, "vae/diffusion_pytorch_model.safetensors", "c3bdf94dc67ec69b30ea9fe1fa8340085679cae64d019f7c7e4a9921f1a7f17a", "vae.safetensors"),
         (FP8, "tokenizer/tokenizer.json", "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523", "tokenizer.json")]),
     "rmbg": ("rmbg-f16.gguf", 0.5, "BRIA RMBG-2.0: non-commercial", [
@@ -139,7 +139,7 @@ def main():
     os.makedirs(a.dir, exist_ok=True)
     todo = [n for n in wanted if not os.path.exists(os.path.join(a.dir, MODELS[n][0]))]
     for n in wanted:
-        print(f"{n:7} {MODELS[n][0]:22} {'have it' if n not in todo else f'{MODELS[n][1]} GB to download':20} {MODELS[n][2]}")
+        print(f"{n:7} {MODELS[n][0]:27} {'have it' if n not in todo else f'{MODELS[n][1]} GB to download':20} {MODELS[n][2]}")
     if "draw" in todo and not quantizer():
         raise SystemExit("the drawing model needs flito-quantize: build it first, or run this in the Docker image")
     free, need = shutil.disk_usage(a.dir).free / 1e9, max([0, *(MODELS[n][1] * 2 + 5 for n in todo)])

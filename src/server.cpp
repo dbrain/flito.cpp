@@ -49,7 +49,7 @@
 //   X-Clips header lists the clips: name, seconds, loops, and still, if one hardly moves even after more tries.
 // With ?wait=0 those that answer with a file answer with a job right away instead, as /v1/image-to-rig does.
 // GET / is a web page for all of this, if --ui DIR was passed.
-// The GPU is given back completely after --gpu-idle seconds without work, the RAM after --ram-idle.
+// The GPU is given back completely after --gpu-idle seconds without work, the RAM after --ram-idle; with --keep never, unless they are set.
 #include "draw.hpp"
 #include "game_asset.hpp"
 #include "matte.hpp"
@@ -514,6 +514,7 @@ int main(int argc, char ** argv) try {
     std::string host = "127.0.0.1", ui;
     int port = 8098;
     bool preload = false;
+    std::optional<int> gpu_idle, ram_idle;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         auto next = [&] { if (++i >= argc) throw std::runtime_error(a + " needs a value"); return std::string(argv[i]); };
@@ -521,7 +522,8 @@ int main(int argc, char ** argv) try {
         else if (a == "--models") {
             const std::string dir = next() + "/";
             auto there = [&](const char * f) { return std::ifstream(dir + f) ? dir + f : std::string(); };
-            s.model = there("flito-4step-f16.gguf"); s.rig = there("rig-f16.gguf"); s.motion = there("motion-f16.gguf"); s.draw = there("moss-2step-q4.gguf");
+            s.model = there("flito-4step-f16.gguf"); s.rig = there("rig-f16.gguf"); s.motion = there("motion-f16.gguf"); s.draw = there("moss-2step-q4-text-q4.gguf");
+            if (s.draw.empty()) s.draw = there("moss-2step-q4.gguf"); // until December 2026: a Q3 text encoder
             for (const char * f : { "ben3-f16.gguf", "rmbg-f16.gguf" }) if (const std::string m = there(f); !m.empty()) s.mattes.push_back({ matte_name(Weights(m)), m });
             if (s.rig.empty()) s.motion.clear();
             if (s.model.empty()) throw std::runtime_error("no flito-4step-f16.gguf in " + dir + ": tools/get_models.py fetches the models");
@@ -534,16 +536,19 @@ int main(int argc, char ** argv) try {
         else if (a == "--ui") ui = next();
         else if (a == "--port") port = std::stoi(next());
         else if (a == "--steps") s.steps = std::stoi(next());
-        else if (a == "--gpu-idle") s.gpu_idle = std::stoi(next());
-        else if (a == "--ram-idle") s.ram_idle = std::stoi(next());
+        else if (a == "--gpu-idle") gpu_idle = std::stoi(next());
+        else if (a == "--ram-idle") ram_idle = std::stoi(next());
         else if (a == "--min-free") s.min_free_gib = std::stod(next());
         else if (a == "--wait-for-gpu") s.wait_for_gpu = std::stoi(next());
         else if (a == "--preload") preload = true;
         else if (a == "--keep") s.keeping = keep::parse(next());
         else if (a == "--spare") s.spare_gib = std::stod(next());
         else throw std::runtime_error("unknown option " + a + "\nusage: flito-server --models DIR | --model X.gguf [--matte MATTE.gguf]... [--rig RIG.gguf] [--motion MOTION.gguf] [--draw MOSS.gguf]\n  [--host 127.0.0.1] [--port 8098] [--ui DIR] [--steps 4] [--preload]\n"
-            "  [--gpu-idle 30] [--ram-idle 900] (seconds, 0 = never) [--min-free 1.0] (GiB) [--wait-for-gpu 60] (seconds)\n  [--keep none|text|draw|all] (weights that stay on the GPU between jobs) [--spare 1.5] (GiB they must leave free)");
+            "  [--gpu-idle 30] [--ram-idle 900] (seconds, 0 = never, as with --keep) [--min-free 1.0] (GiB) [--wait-for-gpu 60] (seconds)\n  [--keep none|text|draw|all] (weights that stay on the GPU between jobs) [--spare 1.5] (GiB they must leave free)");
     }
+    const bool keeps = s.keeping != keep::NONE;
+    s.gpu_idle = gpu_idle.value_or(keeps ? 0 : s.gpu_idle);
+    s.ram_idle = ram_idle.value_or(keeps ? 0 : s.ram_idle);
     if (s.model.empty()) throw std::runtime_error("--model is required");
     for (const std::string & f : { s.model, s.rig, s.motion, s.draw }) if (!f.empty() && !std::ifstream(f)) throw std::runtime_error("cannot read " + f);
     if (!s.motion.empty() && s.rig.empty()) throw std::runtime_error("--motion needs --rig");

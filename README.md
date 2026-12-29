@@ -22,18 +22,20 @@ You need Linux, an NVIDIA RTX 30, 40 or 50, and Docker with the [NVIDIA Containe
 
     mkdir flito && cd flito
     curl -O https://raw.githubusercontent.com/dbrain/flito.cpp/main/compose.yaml
-    docker compose run --rm get-models          # once: downloads 27 GB, converts, tidies up
+    docker compose run --rm get-models          # once: downloads 28 GB, converts, tidies up
     docker compose up -d
 
 Open http://localhost:8098, type what you want, done. The first job reads the weights from disk and takes 10 to 20 seconds longer.
 
 - **Card:** 1 GiB of free VRAM. Measured on the two above; RTX 40 should work and is untested. RTX 20 and older don't.
 - **Driver:** 580 or newer is what NVIDIA asks for with CUDA 13; tested with 620.
-- **CPU and RAM:** AVX2, and about 11 GB of free RAM with everything loaded; 4 GB without the drawing model.
-- **Disk:** 11 GB for the models, about 40 GB free while they are converted.
+- **CPU and RAM:** AVX2, and about 12 GB of free RAM with everything loaded; 4 GB without the drawing model.
+- **Disk:** 12 GB for the models, about 40 GB free while they are converted.
+- **VRAM to spare:** `FLITO_KEEP=text docker compose up -d` keeps the text encoder on the card, for about 4 GB. A picture then takes 2.8 s instead of 4.0 s on an RTX 3060.
 - **Several cards:** `FLITO_GPU=1 docker compose up -d`, by number or UUID from `nvidia-smi -L`. `FLITO_PORT` changes the port.
 - **No login:** anyone who can reach the port can use it. Don't put it on the internet as it is.
-- **Newer version:** `docker compose pull && docker compose up -d`.
+- **Newer version:** `docker compose pull && docker compose up -d`. If you have `moss-2step-q4.gguf`, it still works; `get-models` fetches its successor with a better
+  text encoder (Q4 instead of Q3), and then the old file can go.
 
 `get-models` can be stopped and run again; it goes on where it was. `--only shape,matte` fetches a part: `shape` is required, `matte` removes
 backgrounds, `rig` makes skeletons, `motion` animates them, `draw` turns text into pictures. `--rmbg` adds a second background remover.
@@ -96,7 +98,7 @@ Server options (`command:` in `compose.yaml`): `--models DIR` takes what `get-mo
 `--preload` loads everything at start, `--min-free` is how many GiB of VRAM must be free to begin (1.0). For a scheduler that shares the card:
 `/v1/gpu/status`, `/v1/gpu/trim` and `/unload`.
 
-With VRAM to spare, `--keep` leaves weights on the GPU between jobs instead of streaming them each time. The results are the same. On an RTX 3060, with long prompts
+With VRAM to spare, `--keep` (`FLITO_KEEP` for `compose.yaml`) leaves weights on the GPU between jobs instead of streaming them each time. The results are the same. On an RTX 3060, with long prompts
 and a 4-bit text encoder:
 
 | `--keep` | Highest VRAM use | Text to picture | Picture, cut-out, rigged model, two animations |
@@ -109,7 +111,7 @@ and a 4-bit text encoder:
 What doesn't fit, with `--spare` GiB (1.5) left free, is streamed. When others take that room, flito gives weights up again between jobs, the last stage first. That
 takes it up to a second or so: a scheduler had better ask first, with `POST /v1/gpu/trim` and `{"keep": "none"}`, `"text"` or `"draw"`, or `{"free_mib": 6000}`, or set a
 limit for a while with `{"keep_mib": 4500, "seconds": 600}`.
-`--gpu-idle` still ends it all.
+With `--keep`, the GPU and the RAM are not given back when idle, unless `--gpu-idle` or `--ram-idle` says so.
 
 The `cache` volume keeps the kernels that CUDA's libraries compile for an RTX 50 on first use. Without it, that costs about 14 seconds per new container.
 
@@ -123,7 +125,7 @@ Or without the image, for quick rebuilds:
     ./dev.sh image && ./dev.sh build
     ./dev.sh run build/flito --model models/flito-4step-f16.gguf --matte models/ben3-f16.gguf --rig models/rig-f16.gguf \
         --motion models/motion-f16.gguf --animate "walk=a person walks forward" --image photo.png --out out/walking.glb
-    ./dev.sh run build/flito-draw --draw models/moss-2step-q4.gguf --prompt "a grumpy dwarf blacksmith" --out out/dwarf.png
+    ./dev.sh run build/flito-draw --draw models/moss-2step-q4-text-q4.gguf --prompt "a grumpy dwarf blacksmith" --out out/dwarf.png
 
 `FLITO_GPU` picks the card here too. In `build/flito`, `--draw`, `--prompt` and `--pose` take the place of `--image`; `--hollow` skips the filling, `--full-mesh X.glb` also saves
 the mesh before simplifying, `--faces` and `--atlas` set the budget. The 1-step FLiTo works too: `tools/convert_gguf.py` without `--ckpt`, and `--steps 1`.
@@ -139,8 +141,8 @@ Checks against PyTorch's results, which are not in the repository (`FLITO_HANDOF
 
 Notes:
 
-- The drawing model is streamed from RAM: 3 GB for the text encoder, 2 x 2.7 GB for the transformer. At Q3 its pictures get visibly
-  rougher; a 2-bit text encoder drew a robot nurse as a human one. 512 x 512 needs less, 1024 x 1024 about 0.92 GiB.
+- The drawing model is streamed from RAM: 4 GB for the text encoder (Q4_K_M), 2 x 2.7 GB for the transformer (Q4_K). With the transformer at Q3
+  pictures get visibly rougher. A Q3 text encoder is twice as far from the 8-bit one as Q4 and now and then adds a hand; a 2-bit text encoder drew a robot nurse as a human one. 512 x 512 needs less, 1024 x 1024 about 0.92 GiB.
 - Matting networks always see 1024 x 1024, so VRAM doesn't depend on the image's size. RAM grows to about 2.5 GiB at 100 megapixels; more than 128 are refused.
 - ggml is upstream v1.3.0, unpatched. Its CUDA flash attention has no 32-wide heads; they are zero-padded to 40.
 - `networks.cu` runs the networks: f16 matmuls through cuBLAS or `half_gemm.cu`, FlashAttention 2 kernels (`thirdparty/flash_attention`, with

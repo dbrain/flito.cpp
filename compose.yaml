@@ -6,6 +6,7 @@ services:
     image: ghcr.io/dbrain/flito.cpp:latest
     build: { context: ., dockerfile: docker/Dockerfile }
     restart: unless-stopped
+    command: ["--models", "/models", "--keep", "${FLITO_KEEP:-none}"]   # text: faster pictures for 4 GB more VRAM, see the README
     ports: ["${FLITO_PORT:-8098}:8098"]   # no login: keep it on a network you trust
     volumes:
       - ./models:/models:ro

@@ -38,14 +38,19 @@ def main():
                 f.write(raw.tobytes())
                 continue
             assert kind == BF16, f"{name} has type {kind}"
-            x = (raw.view(np.uint16).astype(np.uint32) << 16).view(np.float32).reshape(shape)
+            raw = raw.view(np.uint16).reshape(shape)
             if layer in deltas:
                 p = deltas[layer]
                 down, up = parts[p + ".lora_down.weight"], parts[p + ".lora_up.weight"]
-                x = x + (up @ down) * (float(parts[p + ".alpha"].reshape(-1)[0]) / down.shape[0])
+                scale = float(parts[p + ".alpha"].reshape(-1)[0]) / down.shape[0]
                 used += 1
-            assert np.abs(x).max() < 65504, f"{name} overflows f16"
-            f.write(x.astype(np.float16).tobytes())
+            rows = max(1, (1 << 20) * shape[0] // n) # in small pieces: memory gets reused, new memory can be slow
+            for i in range(0, shape[0], rows):
+                x = (raw[i:i + rows].astype(np.uint32) << 16).view(np.float32)
+                if layer in deltas:
+                    x = x + (up[i:i + rows] @ down) * scale
+                assert np.abs(x).max() < 65504, f"{name} overflows f16"
+                f.write(x.astype(np.float16).tobytes())
         f.truncate(max(f.tell(), len(source)))
     assert used == len(deltas), (used, len(deltas))
     os.replace(out + ".tmp", out)
