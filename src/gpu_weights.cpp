@@ -15,6 +15,7 @@ namespace keep {
 using Clock = std::chrono::steady_clock;
 
 struct Held {
+    int card;
     const Weights * file;
     std::string component;
     Stage stage;
@@ -24,6 +25,7 @@ struct Held {
     cudaStream_t copy = nullptr;
     std::shared_ptr<std::atomic<bool>> gone = std::make_shared<std::atomic<bool>>(false);
     ~Held() {
+        cudaSetDevice(card); // any thread may be the last to let go
         if (copy) { cudaStreamSynchronize(copy); cudaStreamDestroy(copy); }
         for (cudaEvent_t e : uploaded) cudaEventDestroy(e);
         data.reset();
@@ -44,7 +46,8 @@ struct State {
     Clock::time_point limited {};
     size_t bytes() const { size_t n = 0; for (auto & h : held) n += h->data.n; return n; }
 };
-State & state() { static State * s = new State; return *s; } // never destroyed: CUDA may be gone before it
+State & state(int card) { static State * s = new State[CARDS]; return s[card]; } // never destroyed: CUDA may be gone before it
+int this_card() { int d; CUDA_CHECK(cudaGetDevice(&d)); return d; }
 
 struct Known { const char * component, * blocks; };
 constexpr Known DRAWING[] = { { "text", "blocks" }, { "moss", "layers" }, { "refine", "" }, { "vae", "" } };
@@ -81,15 +84,15 @@ Stage parse(const std::string & n) {
 }
 const char * name(Stage s) { return s == NONE ? "none" : s == TEXT ? "text" : s == DRAW ? "draw" : "all"; }
 
-void configure(Stage most, double spare, std::function<double()> free_gib) {
-    State & s = state();
+void configure(int card, Stage most, double spare, std::function<double()> free_gib) {
+    State & s = state(card);
     std::lock_guard<std::mutex> l(s.m);
     s.most = most; s.spare = spare; s.free_gib = std::move(free_gib);
 }
 void load(const Weights & file) {
     auto each = [&](const Known & k) {
         {
-            State & s = state();
+            State & s = state(this_card());
             std::lock_guard<std::mutex> l(s.m);
             if (!file.has(k.component) || !may_stay(s, stage_of(file, k.component))) return;
         }
@@ -98,8 +101,8 @@ void load(const Weights & file) {
     if (is_drawing(file)) for (const Known & k : DRAWING) each(k);
     else                  for (const Known & k : OTHERS)  each(k);
 }
-void release(Stage most, int seconds) {
-    State & s = state();
+void release(int card, Stage most, int seconds) {
+    State & s = state(card);
     Going going;
     {
         std::lock_guard<std::mutex> l(s.m);
@@ -110,8 +113,8 @@ void release(Stage most, int seconds) {
     }
     wait_for(going);
 }
-void limit(size_t bytes, int seconds) {
-    State & s = state();
+void limit(int card, size_t bytes, int seconds) {
+    State & s = state(card);
     Going going;
     {
         std::lock_guard<std::mutex> l(s.m);
@@ -125,24 +128,24 @@ void limit(size_t bytes, int seconds) {
     }
     wait_for(going);
 }
-void make_room() {
-    State & s = state();
+void make_room(int card) {
+    State & s = state(card);
     std::lock_guard<std::mutex> l(s.m);
     while (s.free_gib && !s.held.empty() && s.free_gib() < s.spare && give_up_one(s, NONE)) {}
 }
-void make_room(double gib, int seconds) {
+void make_room(int card, double gib, int seconds) {
     for (Stage s : { DRAW, TEXT, NONE }) {
-        if (state().free_gib && state().free_gib() >= gib) return;
-        release(s, seconds);
+        if (state(card).free_gib && state(card).free_gib() >= gib) return;
+        release(card, s, seconds);
     }
 }
-size_t bytes() {
-    State & s = state();
+size_t bytes(int card) {
+    State & s = state(card);
     std::lock_guard<std::mutex> l(s.m);
     return s.bytes();
 }
-Stage stage() {
-    State & s = state();
+Stage stage(int card) {
+    State & s = state(card);
     std::lock_guard<std::mutex> l(s.m);
     Stage r = NONE;
     for (auto & h : s.held) r = std::max(r, h->stage);
@@ -151,7 +154,8 @@ Stage stage() {
 
 // What is there already, or room for 'bytes' if that much may stay, or null
 static std::shared_ptr<Held> acquire(const Weights & file, const std::string & component, size_t bytes, bool & is_new) {
-    State & s = state();
+    const int card = this_card();
+    State & s = state(card);
     std::lock_guard<std::mutex> l(s.m);
     is_new = false;
     if (s.most == NONE) return nullptr;
@@ -162,7 +166,7 @@ static std::shared_ptr<Held> acquire(const Weights & file, const std::string & c
     while (Clock::now() < s.limited && s.bytes() + bytes > s.limit) if (!give_up_one(s, stage)) return nullptr;
     while (s.free_gib() < needed) if (!give_up_one(s, stage)) return nullptr;
     auto h = std::make_shared<Held>();
-    h->file = &file; h->component = component; h->stage = stage;
+    h->card = card; h->file = &file; h->component = component; h->stage = stage;
     if (cudaMalloc(&h->data.p, bytes) != cudaSuccess) { h->data.p = nullptr; return nullptr; } // somebody else was quicker
     h->data.n = bytes;
     s.held.push_back(h);
@@ -225,7 +229,7 @@ GpuWeights::GpuWeights(const Weights & file, const std::string & component, cons
                 at += aligned(r.end - r.begin);
             }
             h.uploaded.push_back(rest_done);
-        } catch (...) { held_.reset(); keep::release(keep::NONE); throw; }
+        } catch (...) { const int card = held_->card; held_.reset(); keep::release(card, keep::NONE); throw; }
         wait(held_->uploaded.back());
         return;
     }

@@ -32,7 +32,7 @@ Open http://localhost:8098, type what you want, done. The first job reads the we
 - **CPU and RAM:** AVX2, and about 12 GB of free RAM with everything loaded; 4 GB without the drawing model.
 - **Disk:** 12 GB for the models, about 40 GB free while they are converted.
 - **VRAM to spare:** `FLITO_KEEP=text docker compose up -d` keeps the text encoder on the card, for about 4 GB. A picture then takes 2.8 s instead of 4.0 s on an RTX 3060.
-- **Several cards:** `FLITO_GPU=1 docker compose up -d`, by number or UUID from `nvidia-smi -L`. `FLITO_PORT` changes the port.
+- **Which card:** `FLITO_GPU=1 docker compose up -d`, by number or UUID from `nvidia-smi -L`. `FLITO_PORT` changes the port. For more than one, see [Several cards](#several-cards).
 - **No login:** anyone who can reach the port can use it. Don't put it on the internet as it is.
 - **Newer version:** `docker compose pull && docker compose up -d`. If you have `moss-2step-q4.gguf`, it still works; `get-models` fetches its successor with a better
   text encoder (Q4 instead of Q3), and then the old file can go.
@@ -113,6 +113,20 @@ takes it up to a second or so: a scheduler had better ask first, with `POST /v1/
 limit for a while with `{"keep_mib": 4500, "seconds": 600}`.
 With `--keep`, the GPU and the RAM are not given back when idle, unless `--gpu-idle` or `--ram-idle` says so.
 
+### Several cards
+
+One server can use several cards, with one queue and one copy of the weights in RAM. Name each with `--gpu`, by UUID or number from `nvidia-smi -L`, and
+give all of them to the container (`device_ids` in `compose.yaml`):
+
+    command: ["--models", "/models", "--gpu", "GPU-3b9a...,keep=text", "--gpu", "GPU-bd93...,keep=none,min-free=1.0"]
+
+- After the UUID may come `keep`, `min-free`, `spare` and `gpu-idle` for that card. What is left out is as `--keep`, `--min-free`, `--spare` and `--gpu-idle` say.
+- The most urgent waiting job goes to the fastest card that is idle (cores times clock) and has room. A card with less than `min-free` GiB takes none. Only if no card has
+  room for `--wait-for-gpu` seconds (60) does a job fail.
+- A request's `"gpu"` asks for one card; left out, any will do. The job's `"gpu"` says which it was.
+- Not yet run on two physical cards: tested with two workers on one.
+- `/v1/gpu/trim` is for all cards unless it has a `"gpu"`. `/v1/gpu/status` tells about the first card named, with all of them in `"cards"`, or about the one in `?gpu=`.
+
 The `cache` volume keeps the kernels that CUDA's libraries compile for an RTX 50 on first use. Without it, that costs about 14 seconds per new container.
 
 ## Development
@@ -152,7 +166,8 @@ Notes:
 - RTX 40 and 50 have tensor cores that are twice as fast if they also add up in half precision, which costs accuracy over long sums.
   `half_gemm.cu` and `HalfSums` in `attention.cuh` add 64 products in half and the rest in float: faster, and the results are as close to
   PyTorch's. The 4-bit drawing model adds up all in half. What leaves half's range (the caption encoder, un-normalized attention) does not.
-  `FLITO_HALF_SUMS=0` turns this off, `1` forces it. The GPU decides at start (`gpu_likes_half_sums`); an RTX 30 takes the old path.
+  `FLITO_HALF_SUMS=0` turns this off, `1` forces it. The GPU decides (`gpu_likes_half_sums`); an RTX 30 takes the old path. The two want the
+  transformer's matrices in different orders. Where both kinds of card share the weights, they are in the order of the RTX 40 and 50.
 - GPU arrays come from CUDA's memory pool, which `pipeline.cpp` empties after every stage so that the peak stays low.
 - `attention_64.cu` uses another block size than FlashAttention would: 8% faster on the 3060. The transformer is three
   quarters of the run and the card is at its power limit there.

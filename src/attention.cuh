@@ -33,7 +33,6 @@ __forceinline__ __device__ void gemm(Acc & acc, RA & a, RB & b, SA const & in_a,
 
 #include "flash_fwd_launch_template.h"
 #include <cmath>
-#include <mutex>
 
 template <int D, int M, int N, int Warps, bool Q_in_regs = false, bool Share = false> struct HalfSumTraits : Flash_fwd_kernel_traits<D, M, N, Warps, Q_in_regs, Share, cutlass::half_t> {
     using TiledMma = flash::HalfSums<Warps>;
@@ -66,8 +65,7 @@ template <class Traits> void run_kernel(const flash::Flash_fwd_params & p, cudaS
     const bool even = !p.cu_seqlens_q && p.seqlen_q % Traits::kBlockM == 0 && p.seqlen_k % Traits::kBlockN == 0;
     const auto kernel = even ? flash::flash_fwd_kernel<Traits, false, false, false, false, true,  true, false, false>
                              : flash::flash_fwd_kernel<Traits, false, false, false, false, false, true, false, false>;
-    static std::once_flag ready[2];
-    std::call_once(ready[even], [&] { CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, Traits::kSmemSize)); });
+    CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, Traits::kSmemSize)); // each time: it holds for one card, until that is reset
     const dim3 grid((p.seqlen_q + Traits::kBlockM - 1) / Traits::kBlockM, p.b, p.h);
     kernel<<<grid, dim3(Traits::kNThreads), Traits::kSmemSize, s>>>(p);
 }

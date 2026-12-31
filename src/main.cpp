@@ -63,7 +63,7 @@ int main(int argc, char ** argv) try {
     if (o.texture.atlas < 256 || o.texture.atlas > 4096) throw std::runtime_error("--atlas must be 256 to 4096");
     if (!glb.empty() && !motion.empty() && o.animations.empty()) throw std::runtime_error("--motion with --glb needs --animate");
     VramMeter meter;
-    keep::configure(kept, 0.6, [&] { return meter.free_gib(); });
+    keep::configure(0, kept, 0.6, [&] { return meter.free_gib(); });
     if (meter.free_gib() < 1.0) throw std::runtime_error("less than 1 GiB of VRAM free");
     std::vector<std::unique_ptr<Weights>> files;
     auto open = [&](const std::string & path) -> const Weights * {

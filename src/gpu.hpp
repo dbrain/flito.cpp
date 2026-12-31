@@ -22,7 +22,8 @@ inline void keep_gpu_pool() { unsigned long long all = ~0ull; CUDA_CHECK(cudaMem
 inline void trim_gpu_pool() { CUDA_CHECK(cudaStreamSynchronize(nullptr)); CUDA_CHECK(cudaMemPoolTrimTo(gpu_pool(), 0)); }
 
 // RTX 40 and later: tensor cores are nearly twice as fast when they add up in half precision. FLITO_HALF_SUMS=0 turns their use off.
-bool gpu_likes_half_sums();
+bool gpu_likes_half_sums(int device);
+bool gpu_likes_half_sums(); // the calling thread's card
 
 template <class T, bool Pooled = true> struct DeviceArray {
     T *    p = nullptr;
@@ -41,15 +42,18 @@ template <class T, bool Pooled = true> struct DeviceArray {
 
 // Samples this process's memory on the card through NVML every millisecond, CUDA context included. NVML reports host
 // process ids, so a container needs --pid=host; without it the numbers stay 0.
-// NVML indexes cards by itself, so the card is looked up by UUID or index in CUDA_VISIBLE_DEVICES.
+// NVML indexes cards by itself, so the card is looked up by UUID or index: 'id', or else the first in CUDA_VISIBLE_DEVICES.
 class VramMeter {
 public:
-    VramMeter();
+    explicit VramMeter(std::string id = "");
     ~VramMeter();
     void   reset_peak() { peak_ = std::max(0ll, sample()); } // 0 before the first CUDA call
     double peak_gib() const { return peak_ / 1073741824.0; }
     double now_gib()  const { return std::max(0ll, sample()) / 1073741824.0; }
     double free_gib() const;
+    std::string uuid() const;
+    double speed() const; // cores times clock, to compare cards by; 0 if unknown
+    std::string label;    // in front of what Stage prints
 private:
     long long sample() const; // -1 if this process is not on the card
     void * device_ = nullptr;

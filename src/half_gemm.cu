@@ -70,8 +70,7 @@ template <class Out, class To> bool run(const half * w, const half * x, To * out
     if (in % K || in < K || (((size_t) w | (size_t) x) & 15)) return false;
     constexpr size_t memory = STAGES * (T::kBlockM + T::kBlockN) * K * 2;
     const auto kernel = half_gemm_kernel<T, Out>;
-    static const bool ready = [&] { CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, memory)); return true; }();
-    (void) ready;
+    CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, memory));
     const dim3 grid((rows + T::kBlockM - 1) / T::kBlockM, (cols + T::kBlockN - 1) / T::kBlockN);
     kernel<<<grid, dim3(T::kNThreads), memory, s>>>((const cutlass::half_t *) w, (const cutlass::half_t *) x, (Out *) out, rows, in, cols, stride);
     return true;

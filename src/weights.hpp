@@ -38,7 +38,10 @@ public:
     void arrange(bool generator = true);
     bool arranged(const ggml_tensor * t) const { return arranged_.count(t) != 0; }
     bool pinned() const { return pinned_ != nullptr; }
-    void pin(); // page-locks the file's data: uploads then run at full speed and beside the GPU's work
+    int  pinned_by() const { return pinned_ ? pinner_ : -1; }
+    // Page-locks the file's data: uploads then run at full speed and beside the GPU's work. That holds for all cards, but only
+    // until the one that was the thread's current card is reset.
+    void pin();
     int   i32(const std::string & key) const;
     float f32(const std::string & key) const;
     std::string text(const std::string & key) const;
@@ -48,5 +51,6 @@ private:
     gguf_context * gguf_ = nullptr;
     ggml_context * ctx_ = nullptr;
     void * pinned_ = nullptr;
+    int pinner_ = 0;
     std::unordered_set<const ggml_tensor *> arranged_;
 };

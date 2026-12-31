@@ -35,7 +35,8 @@ void Weights::pin() {
         lo = lo ? std::min(lo, p) : p;
         hi = std::max(hi, p + ggml_nbytes(t));
     }
-    CUDA_CHECK(cudaHostRegister(lo, hi - lo, cudaHostRegisterDefault));
+    CUDA_CHECK(cudaGetDevice(&pinner_));
+    CUDA_CHECK(cudaHostRegister(lo, hi - lo, cudaHostRegisterPortable));
     pinned_ = lo;
 }
 // d: [rows][cols] -> [cols][rows]

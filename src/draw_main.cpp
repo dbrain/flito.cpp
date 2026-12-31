@@ -27,7 +27,7 @@ int main(int argc, char ** argv) try {
     }
     if (model.empty() || prompts.empty() || out.empty()) throw std::runtime_error("usage: flito-draw --draw MOSS.gguf --prompt TEXT [--prompt TEXT]... --out picture.png (a folder for several prompts) [--side 768] [--seed 42] [--blocks 0] [--repeat 1] [--keep none|text|draw] [--tokens]");
     VramMeter meter;
-    keep::configure(kept, 0.6, [&] { return meter.free_gib(); });
+    keep::configure(0, kept, 0.6, [&] { return meter.free_gib(); });
     std::unique_ptr<Weights> file;
     { Stage s(meter, "load"); file = std::make_unique<Weights>(model); file->pin(); }
     if (show) { for (int t : prompt_tokens(Tokenizer(*file), prompts[0])) printf("%d ", t); printf("\n"); }

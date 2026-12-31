@@ -14,15 +14,17 @@ namespace keep {
     enum Stage { NONE, TEXT, DRAW, ALL }; // the drawing model's text encoder; and the rest of that model; and all other networks
     Stage        parse(const std::string & name);
     const char * name(Stage s);
+    // Each card keeps its own. card: its CUDA number. load() is for the calling thread's current card, as is GpuWeights.
+    constexpr int CARDS = 16;
     // most: the last stage that may stay. spare: GiB that must remain free on the card, which is what free_gib tells.
-    void   configure(Stage most, double spare, std::function<double()> free_gib);
-    void   load(const Weights & file);           // uploads what may stay before it is needed
-    void   release(Stage most, int seconds = 0); // gives up the stages after 'most' and does without them for some seconds. Any thread; returns once the memory is free
-    void   limit(size_t bytes, int seconds);     // the same down to that size, and stays within it for some seconds. A later call replaces it
-    void   make_room(double gib, int seconds);   // release(), one stage after another until that much is free
-    void   make_room();                          // gives up one network after another until 'spare' is free. Only between jobs
-    size_t bytes();
-    Stage  stage();                              // the last one of which something is there
+    void   configure(int card, Stage most, double spare, std::function<double()> free_gib);
+    void   load(const Weights & file);                     // uploads what may stay before it is needed
+    void   release(int card, Stage most, int seconds = 0); // gives up the stages after 'most' and does without them for some seconds. Any thread; returns once the memory is free
+    void   limit(int card, size_t bytes, int seconds);     // the same down to that size, and stays within it for some seconds. A later call replaces it
+    void   make_room(int card, double gib, int seconds);   // release(), one stage after another until that much is free
+    void   make_room(int card);                            // gives up one network after another until 'spare' is free. Only between jobs
+    size_t bytes(int card);
+    Stage  stage(int card);                                // the last one of which something is there
     struct Held;
 }
 
