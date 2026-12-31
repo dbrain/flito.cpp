@@ -5,6 +5,8 @@
 //   GET  /v1/jobs/ID, /v1/jobs/ID/result, /v1/jobs/ID/lod/1, /v1/jobs/ID/lod/2
 //   GET  /v1/jobs/ID/cutout          the image without its background, if the job removed it
 //   GET  /v1/metrics
+// Headers any of the POSTs that make a job may have: X-Priority (0 to 100, else 50; higher goes first, then older. A job that has begun is
+//   never interrupted) and X-Summon-Id (goes into the log). A job whose client hangs up before it has begun is dropped.
 // and also
 //   POST /v1/generate                same input -> the .glb itself
 //   POST /v1/draw                    a request with a "prompt" -> the picture, a .png
@@ -95,6 +97,9 @@ struct Job {
     std::vector<std::vector<uint8_t>> glb;
     bool clips_only = false;
     PipelineReport report;
+    int priority = 50;  // X-Priority: 0 to 100, higher goes first
+    std::string summon; // X-Summon-Id, for the log
+    double queued() const { return (started ? started : completed ? completed : unix_time()) - created; } // seconds
     bool finished() const { return status == "completed" || status == "failed"; }
 };
 using JobPtr = std::shared_ptr<Job>;
@@ -112,7 +117,7 @@ public:
     double min_free_gib = 1.0, spare_gib = 1.5;
     keep::Stage keeping = keep::NONE;
     int gpu_idle = 30, ram_idle = 900, wait_for_gpu = 60, steps = 4;
-    static constexpr size_t QUEUE = 16, KEEP = 32; // finished jobs stay fetchable until this many newer ones
+    static constexpr size_t QUEUE = 64, KEEP = 32; // finished jobs stay fetchable until this many newer ones
 
     std::vector<std::string> matte_names() const { std::vector<std::string> n; for (auto & m : mattes) n.push_back(m.first); n.push_back("drawing"); return n; }
     void start() { keep::configure(keeping, spare_gib, [this] { return meter_.free_gib(); }); worker_ = std::thread([this] { work(); }); }
@@ -123,9 +128,15 @@ public:
         if (worker_.joinable()) worker_.join();
     }
 
-    JobPtr submit(JobPtr j) { // null when the queue is full
+    JobPtr submit(JobPtr j) { // null when the queue is full of jobs that matter as much
         std::lock_guard<std::mutex> l(m_);
-        if (stop_ || queue_.size() >= QUEUE) return nullptr;
+        if (stop_) return nullptr;
+        if (queue_.size() >= QUEUE) {
+            auto least = queue_.begin(); // the newest of the lowest priority
+            for (auto i = queue_.begin(); i != queue_.end(); ++i) if ((*i)->priority <= (*least)->priority) least = i;
+            if ((*least)->priority >= j->priority) return nullptr;
+            drop(least, "queue_full");
+        }
         static std::mt19937_64 rng { std::random_device {}() };
         char id[33];
         snprintf(id, sizeof id, "%016llx%016llx", (unsigned long long) rng(), (unsigned long long) rng());
@@ -140,7 +151,14 @@ public:
         wake_.notify_all();
         return j;
     }
-    void wait(const JobPtr & j) { std::unique_lock<std::mutex> l(m_); changed_.wait(l, [&] { return j->finished() || stop_; }); }
+    // Until the job is done. One that has not begun is dropped when its client hangs up.
+    void wait(const JobPtr & j, const httplib::Request & q) {
+        std::unique_lock<std::mutex> l(m_);
+        while (!changed_.wait_for(l, std::chrono::milliseconds(500), [&] { return j->finished() || stop_; })) {
+            const auto i = std::find(queue_.begin(), queue_.end(), j);
+            if (i != queue_.end() && q.is_connection_closed()) drop(i, "client_gone");
+        }
+    }
     JobPtr find(const std::string & id) { std::lock_guard<std::mutex> l(m_); auto i = jobs_.find(id); return i == jobs_.end() ? nullptr : i->second; }
 
     // Asks the worker to load or give things back and waits until it has. Returns the error, if any.
@@ -161,6 +179,8 @@ public:
     json describe(const JobPtr & j) {
         std::lock_guard<std::mutex> l(m_);
         json r = j->echo;
+        r["priority"] = j->priority; r["queue_seconds"] = j->queued();
+        if (!j->summon.empty()) r["summon_id"] = j->summon;
         r["id"] = j->id; r["status"] = j->status; r["created_at"] = j->created; r["updated_at"] = j->updated;
         if (j->started) r["started_at"] = j->started;
         if (!j->error.empty()) r["error"] = j->error;
@@ -198,6 +218,22 @@ public:
     }
 
 private:
+    void drop(std::deque<JobPtr>::iterator i, const char * why) { // with m_ held
+        const JobPtr j = *i;
+        queue_.erase(i);
+        j->image.clear(); j->image.shrink_to_fit();
+        j->given = {};
+        j->status = "failed"; j->error = why;
+        j->updated = j->completed = unix_time();
+        failed_++;
+        printf("  job %s: dropped, %s; %s\n", j->id.c_str(), why, about(*j).c_str());
+        changed_.notify_all();
+    }
+    static std::string about(const Job & j) {
+        char s[64];
+        snprintf(s, sizeof s, "queued %.2f s, priority %d", j.queued(), j.priority);
+        return s + (j.summon.empty() ? "" : ", summon " + j.summon);
+    }
     void set(const JobPtr & j, const char * status) {
         std::lock_guard<std::mutex> l(m_);
         j->status = status;
@@ -303,7 +339,7 @@ private:
             }
         }
         r.seconds += drawing_seconds;
-        printf("%s  job %s: %.2f s\n", r.text.c_str(), j->id.c_str(), r.seconds);
+        printf("%s  job %s: %.2f s; %s\n", r.text.c_str(), j->id.c_str(), r.seconds, about(*j).c_str());
         std::lock_guard<std::mutex> l(m_);
         j->manifest = std::move(manifest);
         j->given = {};
@@ -323,7 +359,10 @@ private:
                 wake_.wait_for(l, std::chrono::seconds(1), [&] { return stop_ || !queue_.empty() || asked_ > done_; });
                 if (stop_) break;
                 if (asked_ > done_) { ticket = asked_; want = want_; }
-                else if (!queue_.empty()) { j = queue_.front(); queue_.pop_front(); busy_ = true; j->started = unix_time(); }
+                else if (!queue_.empty()) {
+                    const auto first = std::max_element(queue_.begin(), queue_.end(), [](const JobPtr & a, const JobPtr & b) { return a->priority < b->priority; }); // the oldest of the highest
+                    j = *first; queue_.erase(first); busy_ = true; j->started = unix_time();
+                }
             }
             try {
                 if (ticket) { if (want == Want::Load) load_all(); else if (want == Want::FreeGpu) release_gpu(); else release_ram(); last = Clock::now(); }
@@ -385,9 +424,25 @@ int within(int v, int lo, int hi, const char * name) {
     return v;
 }
 
+// X-Priority, or 50 if it is not a whole number from 0 to 100
+int priority_of(const httplib::Request & q) {
+    const std::string v = q.get_header_value("X-Priority");
+    if (v.empty() || v.size() > 3 || v.find_first_not_of("0123456789") != std::string::npos) return 50;
+    const int n = std::stoi(v);
+    return n <= 100 ? n : 50;
+}
+// X-Summon-Id, as far as it is fit for a log
+std::string summon_of(const httplib::Request & q) {
+    std::string v = q.get_header_value("X-Summon-Id").substr(0, 64);
+    v.erase(std::remove_if(v.begin(), v.end(), [](unsigned char c) { return !isalnum(c) && c != '-' && c != '_' && c != '.' && c != ':'; }), v.end());
+    return v;
+}
+
 JobPtr parse(const Service & s, const httplib::Request & q, Job::Kind kind) {
     auto j = std::make_shared<Job>();
     j->kind = kind;
+    j->priority = priority_of(q);
+    j->summon = summon_of(q);
     const char * name = kind == Job::Kind::Model ? "model" : "image";
     json r = json::object();
     if (q.get_header_value("Content-Type").rfind("application/json", 0) == 0) r = json::parse(q.body, nullptr, false);
@@ -558,6 +613,7 @@ int main(int argc, char ** argv) try {
     httplib::Server http;
     http.set_payload_max_length(64 << 20);
     http.set_read_timeout(30);
+    http.new_task_queue = [] { return new httplib::ThreadPool(96); }; // every client that waits for its job holds a thread
     auto send = [](httplib::Response & p, int status, const json & j) { p.status = status; p.set_content(j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json"); };
     auto model = [](httplib::Response & p, const std::vector<uint8_t> & b, const std::string & name) {
         p.set_header("Content-Disposition", "attachment; filename=\"" + name + ".glb\"");
@@ -580,7 +636,7 @@ int main(int argc, char ** argv) try {
         const JobPtr j = submit(q, p, Job::Kind::Image, true);
         if (!j) return;
         const bool wait = q.get_param_value("wait") == "1";
-        if (wait) s.wait(j);
+        if (wait) s.wait(j, q);
         const json d = s.describe(j);
         send(p, !wait ? 202 : d["status"] == "completed" ? 200 : 500, d);
     });
@@ -592,25 +648,27 @@ int main(int argc, char ** argv) try {
     http.Post("/v1/generate", [&](const httplib::Request & q, httplib::Response & p) {
         const JobPtr j = submit(q, p);
         if (!j || later(q, p, j)) return;
-        s.wait(j);
+        s.wait(j, q);
         if (j->status == "completed") model(p, j->glb[0], j->id);
         else send(p, 500, s.describe(j));
     });
     http.Post("/v1/matte", [&](const httplib::Request & q, httplib::Response & p) {
         const JobPtr j = submit(q, p, Job::Kind::Matte);
         if (!j) return;
-        s.wait(j);
+        s.wait(j, q);
         if (j->status != "completed") return send(p, 500, s.describe(j));
         p.set_header("X-Matting", j->matting);
         p.set_header("X-Seconds", std::to_string(j->report.seconds));
+        p.set_header("X-Queue-Seconds", std::to_string(j->queued()));
         p.set_content((const char *) j->png.data(), j->png.size(), "image/png");
     });
     http.Post("/v1/draw", [&](const httplib::Request & q, httplib::Response & p) {
         const JobPtr j = submit(q, p, Job::Kind::Draw);
         if (!j || later(q, p, j)) return;
-        s.wait(j);
+        s.wait(j, q);
         if (j->status != "completed") return send(p, 500, s.describe(j));
         p.set_header("X-Seconds", std::to_string(j->report.seconds));
+        p.set_header("X-Queue-Seconds", std::to_string(j->queued()));
         p.set_content((const char *) j->picture.data(), j->picture.size(), "image/png");
     });
     http.Get(R"(/v1/jobs/([0-9a-f]{32})/picture)", [&](const httplib::Request & q, httplib::Response & p) {
@@ -627,8 +685,9 @@ int main(int argc, char ** argv) try {
         http.Post(animate ? "/v1/animate" : "/v1/rig", [&, animate](const httplib::Request & q, httplib::Response & p) {
             const JobPtr j = submit(q, p, Job::Kind::Model, false);
             if (!j || later(q, p, j)) return;
-            s.wait(j);
+            s.wait(j, q);
             if (j->status != "completed") return send(p, 500, s.describe(j));
+            p.set_header("X-Queue-Seconds", std::to_string(j->queued()));
             p.set_header("X-Clips", clips_json(*j).dump(-1, ' ', true, json::error_handler_t::replace));
             model(p, j->glb[0], j->id);
         });
